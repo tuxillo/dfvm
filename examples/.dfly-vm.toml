@@ -1,0 +1,23 @@
+# .dfly-vm.toml — drop this at the root of a project that wants a DragonFlyBSD VM.
+# Everything here is optional except what your tests need; sensible defaults apply.
+
+# name = "my-project"          # VM identity; defaults to the project dir name
+image_version = "6.4.2"         # base image to clone (must be built: dfly-vm build-base)
+memory        = "8G"
+cpus          = 4
+swap_size     = "4G"
+# ssh_port    = 0               # 0 / unset => auto-allocate a free port
+
+sync_path = "/root/my-project"  # where `dfly-vm sync` rsyncs the project
+provision = ".dfly-vm/provision.sh"
+
+# Extra rsync excludes (comma-separated). `.git` and `.dfly-vm` are always
+# excluded; add build artifacts / large local-only paths here.
+# exclude = "bin,dist,*.db,node_modules"
+
+# Named commands runnable via `dfly-vm test <name>`. They run in sync_path on the VM.
+[tests]
+unit  = "go test -v -short ./..."
+all   = "go test -v ./..."
+# Example of a root/mount test (the reason a VM exists at all):
+# phase4 = "doas go test -v ./internal/worker/..."

@@ -1,0 +1,105 @@
+# dfly-vm — design
+
+## Goal
+
+Extract DragonFlyBSD VM provisioning out of any single project into a reusable
+tool, so that:
+
+1. The expensive OS install happens **once per machine** (a shared base image).
+2. Each project gets a **fresh, isolated, ephemeral VM** that is a cheap
+   copy-on-write clone of that base.
+3. A consuming project carries **no VM machinery** — only a config file and a
+   provisioning hook.
+
+This is the result of a deliberate decision to *not* use Terraform/libvirt or
+Vagrant: DragonFlyBSD has no cloud-init image and weak Vagrant/Packer support,
+so the hard part (the unattended install) must be solved with the PFI installer
+either way. Standard tooling would only wrap that workaround while fighting the
+COW restore loop. See the conversation history that produced this repo.
+
+## Decisions (locked)
+
+- **Ephemeral per-project VMs**, cloned from a shared base image. Clean
+  isolation; instant spin-up; matches the existing restore-from-snapshot loop.
+- **Installed CLI on `$PATH`** (`dfly-vm`), single source of truth. Projects
+  reference it + carry a tiny config. No git submodules, no vendored scripts.
+- **Dependency-light**: `bash`, `qemu-system-x86_64`, `genisoimage`. Nothing else.
+
+## Layers
+
+### Layer 1 — base image (generic, no project specifics)
+
+`dfly-vm build-base` runs the unattended installer and produces a golden image.
+Ported from go-synth's `auto-install.sh`, but **only phases 1 and 2**:
+
+- **Phase 1** (`phase1-install.sh`): partition, disklabel, `newfs`/`newfs_hammer2`,
+  `cpdup` base system, configure boot loader / fstab / rc.conf / sshd.
+- **Phase 2** (`phase2-update.sh`): `pkg update/upgrade`, install the generic
+  base toolchain (`go bash git rsync curl wget doas`).
+
+Phase 3 from go-synth (the go-synth-specific provisioning) does **NOT** belong in
+the base. It becomes the per-project `provision.sh` hook (Layer 2).
+
+The PFI mechanism (boot a CD whose script auto-runs, then `poweroff`) is
+orchestrated by `run-phase.sh` + `make-phase-iso.sh` — port these verbatim; they
+encode the golang/build console/boot incantations that are known to work.
+
+### Layer 2 — per-project ephemeral VM
+
+`dfly-vm up` (run inside a project dir):
+
+1. Read `./.dfly-vm.toml`.
+2. Require the requested base image version in the cache (else tell the user to
+   run `dfly-vm build-base --version X`). **Never silently rebuild.**
+3. COW-clone the base into the project's VM dir:
+   `qemu-img create -f qcow2 -F qcow2 -b <base> <project-disk>`.
+4. Create a per-project swap disk.
+5. Boot daemonized with an **auto-allocated free SSH port** (do not hardcode
+   2222 — multiple project VMs may run at once). Persist the chosen port to the
+   project's runtime statefile.
+6. Wait for SSH, then run `.dfly-vm/provision.sh` over SSH once, and mark the
+   clone as provisioned (so a later `restore` resets to the provisioned state,
+   not the bare base).
+
+## On-disk layout (shared per-user cache)
+
+Defined in `lib/config.sh`. Uses XDG dirs.
+
+```
+${XDG_DATA_HOME:-~/.local/share}/dfly-vm/
+├── cache/
+│   └── dfly-<ver>.iso                 # downloaded + decompressed installer ISO
+├── images/
+│   └── dfly-<ver>-base.qcow2          # the golden base (built once)
+└── vms/
+    └── <project-name>/
+        ├── disk.qcow2                 # COW clone (backing = base image)
+        ├── swap.qcow2
+        ├── id_ed25519[.pub]           # per-project SSH key
+        ├── vm.pid
+        └── runtime.env                # allocated SSH port, provisioned flag
+```
+
+Project name defaults to the basename of the project directory; override with
+`name =` in `.dfly-vm.toml`.
+
+## CLI surface
+
+| Command | Behavior |
+|---------|----------|
+| `dfly-vm build-base [--version V]` | one-time: fetch ISO → phases 1+2 → cache base image |
+| `dfly-vm up`            | clone base → boot → run provision hook |
+| `dfly-vm ssh [cmd...]`  | interactive shell, or run a command over SSH |
+| `dfly-vm sync`          | rsync project dir → `sync_path` in the VM |
+| `dfly-vm test [name]`   | run a named command from `[tests]` (no name → list them) |
+| `dfly-vm status`        | running? pid? ssh port? |
+| `dfly-vm restore`       | reset this project's clone to provisioned state |
+| `dfly-vm down`          | stop the VM (graceful, then force) |
+| `dfly-vm destroy`       | delete this project's clone (base untouched) |
+| `dfly-vm list`          | list base images and per-project VMs in the cache |
+
+## Forward compatibility
+
+`build-base` is exactly the artifact a future Packer step would emit, and the
+config/provision split survives unchanged if VMs ever move to a remote KVM host
+via Terraform/libvirt. Nothing here is a dead end.

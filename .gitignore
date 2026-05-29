@@ -1,0 +1,13 @@
+# Local scratch / build artifacts
+*.qcow2
+*.iso
+*.pid
+/tmp/
+*.log
+
+# Editor noise
+*.swp
+.DS_Store
+
+# Local agent / session state
+.claude/

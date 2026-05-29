@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# dfly-vm — create and use ephemeral DragonFlyBSD VMs on QEMU/KVM.
+#
+# Build a base image once per machine (`build-base`), then COW-clone a fresh,
+# isolated VM per project. See docs/DESIGN.md.
+set -euo pipefail
+
+# Resolve the repo root even when invoked via a ~/.local/bin symlink.
+_self="$(readlink -f "${BASH_SOURCE[0]}")"
+DFLY_VM_ROOT="$(cd "$(dirname "$_self")/.." && pwd)"
+export DFLY_VM_ROOT
+
+# shellcheck source=lib/config.sh
+source "${DFLY_VM_ROOT}/lib/config.sh"
+# shellcheck source=lib/build-base.sh
+source "${DFLY_VM_ROOT}/lib/build-base.sh"
+# shellcheck source=lib/lifecycle.sh
+source "${DFLY_VM_ROOT}/lib/lifecycle.sh"
+
+usage() {
+    cat <<'EOF'
+dfly-vm — ephemeral DragonFlyBSD VMs on QEMU/KVM
+
+USAGE:
+  dfly-vm <command> [args]
+
+ONE-TIME (per machine):
+  build-base [--version V]   Fetch ISO + unattended install -> shared base image
+
+PER-PROJECT (run inside a dir containing .dfly-vm.toml):
+  up                         COW-clone the base, boot, run the provision hook
+  ssh [cmd...]               Open a shell (or run a command) in the VM
+  sync                       rsync the project dir into the VM (sync_path)
+  test [name]                Run a named command from [tests] (omit name to list)
+  status                     Show whether this project's VM is running
+  restore                    Reset this project's VM to its provisioned state
+  down [--force]             Stop this project's VM (--force skips graceful poweroff)
+  destroy                    Delete this project's VM clone (base image untouched)
+
+GLOBAL:
+  list                       List cached base images and per-project VMs
+  help                       Show this help
+
+ENVIRONMENT OVERRIDES:
+  DFLY_VERSION, DFLY_MEMORY, DFLY_CPUS, DFLY_DISK_SIZE, DFLY_SWAP_SIZE,
+  DFLY_DATA_DIR (cache location; default ~/.local/share/dfly-vm)
+
+See docs/DESIGN.md for the full architecture.
+EOF
+}
+
+main() {
+    local cmd="${1:-help}"
+    [ "$#" -gt 0 ] && shift || true
+
+    case "$cmd" in
+        build-base)           cmd_build_base "$@" ;;
+        up)                   load_project_config; cmd_up "$@" ;;
+        ssh)                  load_project_config; cmd_ssh "$@" ;;
+        sync)                 load_project_config; cmd_sync "$@" ;;
+        test)                 load_project_config; cmd_test "$@" ;;
+        status)               load_project_config; cmd_status "$@" ;;
+        restore)              load_project_config; cmd_restore "$@" ;;
+        down|stop)            load_project_config; cmd_down "$@" ;;
+        destroy)              load_project_config; cmd_destroy "$@" ;;
+        list)                 cmd_list "$@" ;;
+        help|-h|--help)       usage ;;
+        *)
+            echo "error: unknown command '$cmd'" >&2
+            echo >&2
+            usage >&2
+            exit 1
+            ;;
+    esac
+}
+
+main "$@"
