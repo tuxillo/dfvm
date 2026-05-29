@@ -1,0 +1,150 @@
+#!/usr/bin/env bash
+# dfly-vm — base image builder (Layer 1).
+#
+# Produces the shared golden image dfly_base_image_path() by running the
+# unattended PFI installer: fetch ISO -> phase 1 (OS install) -> phase 2
+# (generic base packages). NO project-specific provisioning here (that is the
+# per-project provision.sh hook, run at `up`).
+#
+# Orchestration adapted from go-synth auto-install.sh (phases 1+2 ONLY). The
+# per-phase QEMU/PFI machinery lives in lib/installer/ (ported verbatim from the
+# proven go-synth scripts, rewired to dfly-vm's cache layout).
+
+# Directory holding the ported installer scripts.
+_installer_dir() { echo "${DFLY_VM_ROOT}/lib/installer"; }
+
+# Fail early with a clear message if a required host tool is missing.
+_build_base_check_deps() {
+    local missing=0 c
+    for c in qemu-system-x86_64 genisoimage qemu-img curl bunzip2; do
+        if ! command -v "$c" >/dev/null 2>&1; then
+            echo "error: required tool not found: $c" >&2
+            missing=1
+        fi
+    done
+    if [ "$missing" -ne 0 ]; then
+        echo >&2
+        echo "  On Debian/Ubuntu: sudo apt-get install qemu-system-x86 genisoimage qemu-utils curl bzip2" >&2
+        return 1
+    fi
+    if [ ! -e /dev/kvm ]; then
+        echo "error: /dev/kvm not present — KVM acceleration is required." >&2
+        return 1
+    fi
+}
+
+cmd_build_base() {
+    local version="$DFLY_VERSION" force=0
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --version) version="$2"; shift 2 ;;
+            --force)   force=1; shift ;;
+            *) echo "build-base: unknown arg '$1'" >&2; return 1 ;;
+        esac
+    done
+
+    local iso base url installer
+    iso="$(dfly_iso_path "$version")"
+    base="$(dfly_base_image_path "$version")"
+    url="$(dfly_download_url "$version")"
+    installer="$(_installer_dir)"
+
+    echo "========================================"
+    echo "dfly-vm: building base image for DragonFlyBSD ${version}"
+    echo "========================================"
+    echo "  installer ISO : ${iso}"
+    echo "  base image    : ${base}"
+    echo "  resources     : mem=${DFLY_MEMORY} cpus=${DFLY_CPUS} disk=${DFLY_DISK_SIZE}"
+    echo
+
+    _build_base_check_deps || return 1
+
+    if [ -f "$base" ]; then
+        if [ "$force" -eq 0 ]; then
+            echo "error: base image already exists: ${base}" >&2
+            echo "       remove it or pass --force to rebuild." >&2
+            return 1
+        fi
+        # Refuse to pull the base out from under existing clones: their qcow2
+        # overlays reference it by absolute path and would not open afterwards.
+        local deps=() rt depbase
+        if [ -d "$DFLY_VMS_DIR" ]; then
+            for rt in "$DFLY_VMS_DIR"/*/runtime.env; do
+                [ -f "$rt" ] || continue
+                # shellcheck disable=SC1090
+                depbase="$(. "$rt"; echo "${BASE_IMAGE:-}")"
+                [ "$depbase" = "$base" ] && deps+=("$(basename "$(dirname "$rt")")")
+            done
+        fi
+        if [ "${#deps[@]}" -gt 0 ]; then
+            echo "error: cannot rebuild ${base} — these project clones depend on it:" >&2
+            printf '         %s\n' "${deps[@]}" >&2
+            echo "       run 'dfly-vm destroy' in each of those projects first." >&2
+            return 1
+        fi
+        echo "warning: --force given; removing existing base image ${base}"
+        rm -f "$base"
+    fi
+
+    mkdir -p "$DFLY_CACHE_DIR" "$DFLY_IMAGES_DIR"
+
+    # Working area for the in-progress disk + phase ISOs. Promoted to $base only
+    # on full success; cleaned up otherwise.
+    local build_dir="${DFLY_IMAGES_DIR}/.build-${version}.$$"
+    local work_disk="${build_dir}/disk.qcow2"
+    local phase1_iso="${build_dir}/phase1.iso"
+    local phase2_iso="${build_dir}/phase2.iso"
+    mkdir -p "$build_dir"
+
+    # Clean the working area on any return path (success or failure). The trap
+    # clears itself so it does not re-fire (with build_dir out of scope) when
+    # outer functions later return — RETURN traps are global shell state.
+    trap 'rm -rf "${build_dir:-}"; trap - RETURN' RETURN
+
+    # --- Fetch installer ISO -------------------------------------------------
+    "${installer}/fetch-dfly-image.sh" "$iso" "$url" || return 1
+
+    # run-phase.sh reads the disk / installer ISO / resources from the env.
+    export VM_DISK="$work_disk"
+    export VM_IMAGE="$iso"
+    export VM_MEMORY="$DFLY_MEMORY"
+    export VM_CPUS="$DFLY_CPUS"
+    export VM_DISK_SIZE="$DFLY_DISK_SIZE"
+
+    # --- Phase 1: OS installation -------------------------------------------
+    echo
+    echo "========================================"
+    echo "Phase 1: OS Installation (~5-7 min)"
+    echo "========================================"
+    "${installer}/make-phase-iso.sh" "${installer}/phase1-install.sh" "$phase1_iso" || return 1
+    "${installer}/run-phase.sh" 1 "$phase1_iso" || return 1
+    echo "✓ Phase 1 complete: OS installed"
+    sleep 2
+
+    # --- Phase 2: generic base packages -------------------------------------
+    echo
+    echo "========================================"
+    echo "Phase 2: Base Packages (~3-5 min)"
+    echo "========================================"
+    "${installer}/make-phase-iso.sh" "${installer}/phase2-update.sh" "$phase2_iso" || return 1
+    "${installer}/run-phase.sh" 2 "$phase2_iso" || return 1
+    echo "✓ Phase 2 complete: base packages installed"
+    sleep 2
+
+    # --- Promote the finished disk to the golden base image ------------------
+    echo
+    echo "Finalizing base image..."
+    if ! mv "$work_disk" "$base"; then
+        echo "error: failed to move finished disk to ${base}" >&2
+        return 1
+    fi
+
+    echo
+    echo "========================================"
+    echo "Base image ready"
+    echo "========================================"
+    echo "  ${base}"
+    echo "  Size: $(du -h "$base" | cut -f1)"
+    echo
+    echo "Next: in a project with a .dfly-vm.toml, run 'dfly-vm up'."
+}

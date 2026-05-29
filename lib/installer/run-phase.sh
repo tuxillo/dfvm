@@ -1,0 +1,150 @@
+#!/usr/bin/env bash
+# Boot QEMU for a single base-image install phase (host-side).
+#
+# Ported from go-synth run-phase.sh. The QEMU incantations are LOAD-BEARING and
+# preserved verbatim: virtio-scsi disk + triple-CD layout for phase 1, and the
+# (sleep 1; echo 9; echo "set console=comconsole"; echo boot) loader pipe that
+# selects the serial console on the installer boot.
+#
+# Rewired off go-synth's config.sh: the disk / installer-ISO / resources are read
+# from the environment so build-base.sh can point them at dfly-vm's cache layout.
+# Only phases 1 and 2 exist here (the base image is install + generic packages;
+# go-synth's phase 3 became the per-project provision hook).
+#
+# Required environment:
+#   VM_DISK        target disk image (created fresh by phase 1)
+#   VM_IMAGE       installer ISO (decompressed)
+#   VM_MEMORY      e.g. 8G        VM_CPUS   e.g. 4
+#   VM_DISK_SIZE   e.g. 40G       (phase 1 only)
+#
+# Usage:
+#   run-phase.sh <phase-number> <phase-iso>
+
+# The QEMU_ARGS arrays below hold single QEMU tokens that legitimately contain
+# commas (e.g. nic,model=virtio); they are NOT comma-separated list items.
+# shellcheck disable=SC2054
+set -euo pipefail
+
+# Parse arguments
+if [ "$#" -ne 2 ]; then
+    echo "Usage: $0 <phase-number> <phase-iso>" >&2
+    echo "" >&2
+    echo "Example: $0 1 phase1.iso" >&2
+    exit 1
+fi
+
+PHASE="$1"
+PHASE_ISO="$2"
+
+: "${VM_DISK:?run-phase.sh: VM_DISK must be set}"
+: "${VM_IMAGE:?run-phase.sh: VM_IMAGE must be set}"
+VM_MEMORY="${VM_MEMORY:-8G}"
+VM_CPUS="${VM_CPUS:-4}"
+VM_DISK_SIZE="${VM_DISK_SIZE:-40G}"
+
+# Validate inputs
+if [ ! -f "${PHASE_ISO}" ]; then
+    echo "Error: Phase ISO not found: ${PHASE_ISO}" >&2
+    exit 1
+fi
+
+if [ "${PHASE}" != "1" ] && [ ! -f "${VM_DISK}" ]; then
+    echo "Error: VM disk not found: ${VM_DISK}" >&2
+    echo "Phase ${PHASE} requires an existing disk from Phase 1" >&2
+    exit 1
+fi
+
+echo "============================================"
+echo "Running Phase ${PHASE}"
+echo "============================================"
+echo "Phase ISO: ${PHASE_ISO}"
+if [ "${PHASE}" != "1" ]; then
+    echo "VM Disk: ${VM_DISK}"
+fi
+echo ""
+
+# Build QEMU command based on phase
+# Following golang/build approach: virtio-scsi disk, multiple -drive for CDs
+QEMU_CMD="qemu-system-x86_64"
+QEMU_ARGS=(
+    -display none
+    -serial stdio
+    -monitor none
+    -m "${VM_MEMORY}"
+    -smp "${VM_CPUS}"
+    -machine accel=kvm
+    -cpu host
+    -net nic,model=virtio
+    -net user
+    -device virtio-scsi-pci,id=scsi0
+)
+
+case "${PHASE}" in
+    1)
+        # Phase 1: OS Installation
+        # Need: installer ISO (boot), phase1 ISO (script), clean ISO (for cpdup)
+        if [ ! -f "${VM_IMAGE}" ]; then
+            echo "Error: Installer ISO not found: ${VM_IMAGE}" >&2
+            exit 1
+        fi
+
+        # Create empty disk for installation
+        echo "Creating VM disk: ${VM_DISK}..."
+        qemu-img create -f qcow2 "${VM_DISK}" "${VM_DISK_SIZE}"
+
+        QEMU_ARGS+=(
+            -drive "file=${VM_DISK},if=none,format=qcow2,cache=none,id=myscsi"
+            -device scsi-hd,drive=myscsi,bus=scsi0.0
+            -drive "file=${VM_IMAGE},media=cdrom"      # cd0: Installer ISO (bootable)
+            -drive "file=${PHASE_ISO},media=cdrom"     # cd1: Phase1 script
+            -drive "file=${VM_IMAGE},media=cdrom"      # cd2: Clean ISO for cpdup
+        )
+        ;;
+
+    2)
+        # Phase 2: Package Updates
+        # Need: disk (boot), phase2 ISO (script)
+        QEMU_ARGS+=(
+            -drive "file=${VM_DISK},if=none,format=qcow2,cache=none,id=myscsi"
+            -device scsi-hd,drive=myscsi,bus=scsi0.0
+            -drive "file=${PHASE_ISO},media=cdrom"     # cd0: Phase2 script
+        )
+        ;;
+
+    *)
+        echo "Error: Invalid phase: ${PHASE}" >&2
+        echo "Valid phases: 1, 2" >&2
+        exit 1
+        ;;
+esac
+
+echo "Starting QEMU..."
+echo "Command: ${QEMU_CMD} ${QEMU_ARGS[*]}"
+echo ""
+echo "The VM will automatically execute the phase script and power off."
+echo "This may take several minutes..."
+echo ""
+echo "----------------------------------------"
+
+set +e
+if [ "${PHASE}" = "1" ]; then
+    # Phase 1: Need to set console in boot loader.
+    # Pipe boot commands like golang/build does.
+    (sleep 1; echo 9; echo "set console=comconsole"; echo boot) | \
+        "${QEMU_CMD}" "${QEMU_ARGS[@]}"
+else
+    # Phase 2: Just boot normally.
+    "${QEMU_CMD}" "${QEMU_ARGS[@]}"
+fi
+EXIT_CODE=$?
+set -e
+
+echo "----------------------------------------"
+echo ""
+
+if [ ${EXIT_CODE} -eq 0 ]; then
+    echo "✓ Phase ${PHASE} completed successfully"
+else
+    echo "✗ Phase ${PHASE} failed with exit code ${EXIT_CODE}" >&2
+    exit ${EXIT_CODE}
+fi
