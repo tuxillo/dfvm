@@ -133,9 +133,13 @@ echo "----------------------------------------"
 PHASE_LOG="$(mktemp "${TMPDIR:-/tmp}/dfly-phase${PHASE}.XXXXXX")"
 set +e
 if [ "${PHASE}" = "1" ]; then
-    # Phase 1: Need to set console in boot loader.
-    # Pipe boot commands like golang/build does.
-    (sleep 1; echo 9; echo "set console=comconsole"; echo boot) | \
+    # Phase 1: escape to the loader prompt (menu item 9), force the serial console,
+    # and boot. We also pin the root device to the installer CD: newer DragonFly
+    # (6.5/snapshot) no longer auto-discovers the live-CD root and otherwise panics
+    # at "mountroot> Root mount failed". cd0 is the installer ISO in this layout on
+    # every version, so setting it explicitly is correct for releases too.
+    (sleep 1; echo 9; echo "set console=comconsole"; \
+        echo "set vfs.root.mountfrom=cd9660:cd0"; echo boot) | \
         "${QEMU_CMD}" "${QEMU_ARGS[@]}" 2>&1 | tee "${PHASE_LOG}"
     EXIT_CODE=${PIPESTATUS[1]}
 else
