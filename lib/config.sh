@@ -56,7 +56,9 @@ dfly_download_url() {
 # After load_project_config, the following are set:
 #   CFG_name, CFG_image_version, CFG_memory, CFG_cpus, CFG_swap_size,
 #   CFG_ssh_port (optional; 0/empty => auto-allocate), CFG_sync_path,
-#   CFG_provision
+#   CFG_provision, CFG_forward_ports (optional TOML array of "HOST:GUEST" TCP
+#   forwards, e.g. ["8080:80","5432:5432"]; expanded into usermode hostfwd
+#   clauses at boot — see lifecycle.sh)
 # and the associative array DFLY_TESTS[name]=command for the [tests] table.
 #
 # Per-VM runtime paths (set by _set_project_paths):
@@ -124,7 +126,7 @@ load_project_config() {
     # Reset then parse.
     CFG_name=""; CFG_image_version=""; CFG_memory=""; CFG_cpus=""
     CFG_swap_size=""; CFG_ssh_port=""; CFG_sync_path=""; CFG_provision=""
-    CFG_exclude=""
+    CFG_exclude=""; CFG_forward_ports=""
     DFLY_TESTS=()
     _parse_toml "$cfg"
 

@@ -82,8 +82,35 @@ _is_running() {
     [ -f "$VM_PID_FILE" ] && kill -0 "$(cat "$VM_PID_FILE")" 2>/dev/null
 }
 
-# Boot the clone daemonized with SSH forwarded to $1. virtio-scsi disk (lun0) +
-# swap (lun1), exactly as go-synth start-vm.sh.
+# Expand CFG_forward_ports into QEMU usermode hostfwd clauses, one per entry.
+# Usermode (SLIRP) is the only transport, so a guest port is reachable from the
+# host only if it is forwarded here at boot. Accepts the TOML-array form
+# (["8080:80","5432:5432"]) or a bare space/comma-separated list; each entry is
+# TCP HOST:GUEST, both numeric. Echoes ",hostfwd=tcp::H-:G,..." (empty if none).
+# A malformed entry aborts (returns 1) so a typo fails the boot loudly instead of
+# silently dropping the forward. Call once before _boot_with_free_port.
+_forward_hostfwd_args() {
+    local raw="${CFG_forward_ports:-}" entry host guest out=""
+    raw="${raw#[}"; raw="${raw%]}"        # drop optional surrounding [ ]
+    raw="${raw//,/ }"                      # commas -> spaces
+    raw="${raw//\"/}"                      # drop quotes
+    for entry in $raw; do
+        [ -z "$entry" ] && continue
+        host="${entry%%:*}"; guest="${entry##*:}"
+        if [ "$host" = "$entry" ] || [ -z "$host" ] || [ -z "$guest" ] \
+           || [ -n "${host//[0-9]/}" ] || [ -n "${guest//[0-9]/}" ]; then
+            echo "error: invalid forward_ports entry '${entry}'" >&2
+            echo "       want TCP HOST:GUEST with numeric ports, e.g. 8080:80" >&2
+            return 1
+        fi
+        out="${out},hostfwd=tcp::${host}-:${guest}"
+    done
+    printf '%s' "$out"
+}
+
+# Boot the clone daemonized with SSH forwarded to $1, plus any project port
+# forwards in $FORWARD_HOSTFWD (set once by cmd_up via _forward_hostfwd_args).
+# virtio-scsi disk (lun0) + swap (lun1), exactly as go-synth start-vm.sh.
 _boot_daemonized() {
     local port="$1"
     if [ ! -f "$VM_SWAP" ]; then
@@ -99,7 +126,7 @@ _boot_daemonized() {
         -drive file="${VM_SWAP}",if=none,format=qcow2,cache=none,id=swapscsi \
         -device scsi-hd,drive=swapscsi,bus=scsi0.0,lun=1 \
         -net nic,model=virtio \
-        -net user,hostfwd=tcp::"${port}"-:22 \
+        -net user,hostfwd=tcp::"${port}"-:22"${FORWARD_HOSTFWD:-}" \
         -daemonize \
         -pidfile "${VM_PID_FILE}" \
         -display none
@@ -231,7 +258,7 @@ _make_keyinstall_iso() {
 # --- commands --------------------------------------------------------------
 
 cmd_up() {
-    local base
+    local base FORWARD_HOSTFWD
     base="$(dfly_base_image_path "$CFG_image_version")"
 
     _load_runtime
@@ -239,6 +266,13 @@ cmd_up() {
     if _is_running; then
         echo "VM '${PROJECT_NAME}' already running (pid $(cat "$VM_PID_FILE"), ssh port ${SSH_PORT:-?})"
         return 0
+    fi
+
+    # Expand project port forwards once, up front: a malformed forward_ports entry
+    # should fail here, not 8× deep in the boot bind-retry loop. FORWARD_HOSTFWD is
+    # consumed by _boot_daemonized on both the initial and post-provision boots.
+    if ! FORWARD_HOSTFWD="$(_forward_hostfwd_args)"; then
+        return 1
     fi
 
     # Validate the base/version before touching anything.

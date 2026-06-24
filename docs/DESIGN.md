@@ -24,6 +24,12 @@ COW restore loop. See the conversation history that produced this repo.
 - **Installed CLI on `$PATH`** (`dfly-vm`), single source of truth. Projects
   reference it + carry a tiny config. No git submodules, no vendored scripts.
 - **Dependency-light**: `bash`, `qemu-system-x86_64`, `genisoimage`. Nothing else.
+- **QEMU usermode (SLIRP) networking**, no bridge/tap. Needs no root or host
+  network setup, and per-VM host-port forwarding is what lets many project VMs
+  run at once (the auto-allocated SSH port rides on this). SSH is always
+  forwarded; other guest ports are reached from the host only via
+  `forward_ports` in `.dfly-vm.toml` (expanded into `hostfwd` clauses at boot).
+  Tradeoffs: no VM-to-VM connectivity, host→guest only on forwarded ports.
 
 ## Layers
 

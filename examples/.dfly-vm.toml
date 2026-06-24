@@ -8,6 +8,12 @@ cpus          = 4
 swap_size     = "4G"
 # ssh_port    = 0               # 0 / unset => auto-allocate a free port
 
+# Networking is QEMU usermode (SLIRP): SSH is always forwarded automatically. A
+# guest service port is reachable from the host only if listed here as a
+# "HOST:GUEST" TCP pair, forwarded at boot. Pick a fixed host port per project so
+# concurrent VMs don't collide.
+# forward_ports = ["8080:80", "5432:5432"]   # host:8080 -> guest:80, host:5432 -> guest:5432
+
 sync_path = "/root/my-project"  # where `dfly-vm sync` rsyncs the project
 provision = ".dfly-vm/provision.sh"
 
