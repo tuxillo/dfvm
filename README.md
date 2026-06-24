@@ -49,13 +49,40 @@ dfly-vm down                  # stop the VM
 dfly-vm destroy               # delete this project's VM clone (base untouched)
 ```
 
+## Base images & versions
+
+Base images are keyed by version and live side by side under
+`~/.local/share/dfly-vm/images/dfly-<version>-base.qcow2`. You can build and keep
+as many as you like:
+
+```sh
+dfly-vm build-base                  # default release -> dfly-6.4.2-base.qcow2
+dfly-vm build-base --version 6.6.0  # another release -> dfly-6.6.0-base.qcow2
+dfly-vm build-base --snapshot       # latest DEV build -> dfly-snapshot-base.qcow2
+dfly-vm list                        # show every base image + project VM
+```
+
+The **default** version is `6.4.2` (override globally with `DFLY_VERSION`). Plain
+`build-base` builds it, and a project with no `image_version` consumes it.
+
+Each project selects its base with `image_version` in `.dfly-vm.toml`
+(`"6.4.2"`, `"6.6.0"`, `"snapshot"`, …). A VM is a copy-on-write clone of the
+chosen base, so different projects can run on different bases at the same time.
+`--snapshot` is a *rolling* alias: rebuilding it advances to the newest DEV build
+(the resolved build is recorded in `images/dfly-snapshot.buildid`). Rebuilding a
+base (`--force`) is refused while any project clone still depends on it — destroy
+those clones first.
+
+Guests boot with `-cpu host`, so on a KVM host with nested virtualization enabled
+they can themselves run hardware-accelerated VMs (e.g. DragonFly's NVMM).
+
 ## The project contract
 
 A consuming repo carries two files (templates in `examples/`):
 
 | File | Purpose |
 |------|---------|
-| `.dfly-vm.toml`        | resources, ssh/sync settings, named test commands |
+| `.dfly-vm.toml`        | base `image_version`, resources, ssh/sync settings, `forward_ports`, named test commands |
 | `.dfly-vm/provision.sh`| one-time per-clone setup run over SSH as root (the old "phase 3") |
 
 See [`docs/DESIGN.md`](docs/DESIGN.md) for the full architecture and rationale.
@@ -69,6 +96,9 @@ make uninstall
 
 ## Status
 
-Scaffold. The CLI surface, config loader, and project contract are defined;
-the lifecycle/build implementations are being ported from the proven go-synth
-scripts. See `docs/DESIGN.md` and the `TODO(port)` markers in `lib/`.
+The full CLI is implemented: config loader, base-image builder (release +
+snapshot channels), and the per-project lifecycle are all in place — the port
+from the go-synth scripts is complete (no `TODO(port)` markers remain). Expect
+rough edges until each path has more real-world mileage; the snapshot build in
+particular has not yet been validated end to end. See `docs/DESIGN.md` for the
+architecture.
