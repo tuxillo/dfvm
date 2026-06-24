@@ -119,10 +119,13 @@ cmd_build_base() {
     local phase2_iso="${build_dir}/phase2.iso"
     mkdir -p "$build_dir"
 
-    # Clean the working area on any return path (success or failure). The trap
-    # clears itself so it does not re-fire (with build_dir out of scope) when
-    # outer functions later return — RETURN traps are global shell state.
-    trap 'rm -rf "${build_dir:-}"; trap - RETURN' RETURN
+    # Clean the working area however we leave: normal return, error, or a Ctrl-C
+    # mid-install. The path is baked into the trap now (not read at fire time) so
+    # it survives even when this function's locals are out of scope. EXIT covers
+    # normal/error exit; INT/TERM re-exit so the EXIT handler still runs — a plain
+    # RETURN trap (the previous approach) never fired on SIGINT, orphaning the dir.
+    trap "rm -rf '${build_dir}'" EXIT
+    trap 'exit 130' INT TERM
 
     # --- Fetch installer ISO -------------------------------------------------
     "${installer}/fetch-dfly-image.sh" "$iso" "$url" "$sha_url" || return 1

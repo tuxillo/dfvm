@@ -126,25 +126,41 @@ echo "This may take several minutes..."
 echo ""
 echo "----------------------------------------"
 
+# Capture the serial console to a log while still showing it live (tee), so we can
+# confirm the guest actually reached its phase-completion marker. A zero QEMU exit
+# alone is NOT proof of success: a guest that panics at mountroot (or is killed)
+# can still exit 0, which previously promoted an empty/broken disk to a base image.
+PHASE_LOG="$(mktemp "${TMPDIR:-/tmp}/dfly-phase${PHASE}.XXXXXX")"
 set +e
 if [ "${PHASE}" = "1" ]; then
     # Phase 1: Need to set console in boot loader.
     # Pipe boot commands like golang/build does.
     (sleep 1; echo 9; echo "set console=comconsole"; echo boot) | \
-        "${QEMU_CMD}" "${QEMU_ARGS[@]}"
+        "${QEMU_CMD}" "${QEMU_ARGS[@]}" 2>&1 | tee "${PHASE_LOG}"
+    EXIT_CODE=${PIPESTATUS[1]}
 else
     # Phase 2: Just boot normally.
-    "${QEMU_CMD}" "${QEMU_ARGS[@]}"
+    "${QEMU_CMD}" "${QEMU_ARGS[@]}" 2>&1 | tee "${PHASE_LOG}"
+    EXIT_CODE=${PIPESTATUS[0]}
 fi
-EXIT_CODE=$?
 set -e
 
 echo "----------------------------------------"
 echo ""
 
-if [ ${EXIT_CODE} -eq 0 ]; then
+# The phase guest scripts echo "DONE WITH PHASE N." just before poweroff; require
+# that marker on the console in addition to a clean exit.
+if [ "${EXIT_CODE}" -eq 0 ] && grep -q "DONE WITH PHASE ${PHASE}\." "${PHASE_LOG}"; then
     echo "✓ Phase ${PHASE} completed successfully"
+    rm -f "${PHASE_LOG}"
 else
-    echo "✗ Phase ${PHASE} failed with exit code ${EXIT_CODE}" >&2
-    exit ${EXIT_CODE}
+    echo "✗ Phase ${PHASE} did not complete" >&2
+    if grep -q "DONE WITH PHASE ${PHASE}\." "${PHASE_LOG}"; then
+        echo "  QEMU exited non-zero (${EXIT_CODE}) after the completion marker." >&2
+    else
+        echo "  The guest never reached the phase-${PHASE} completion marker —" >&2
+        echo "  it likely panicked or hung (QEMU exit ${EXIT_CODE})." >&2
+    fi
+    echo "  Serial log kept for inspection: ${PHASE_LOG}" >&2
+    exit 1
 fi
