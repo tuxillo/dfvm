@@ -98,7 +98,8 @@ make uninstall
 
 The full CLI is implemented: config loader, base-image builder (release +
 snapshot channels), and the per-project lifecycle are all in place — the port
-from the go-synth scripts is complete (no `TODO(port)` markers remain). Expect
-rough edges until each path has more real-world mileage; the snapshot build in
-particular has not yet been validated end to end. See `docs/DESIGN.md` for the
+from the go-synth scripts is complete (no `TODO(port)` markers remain).
+`build-base --snapshot` is validated end to end against a 6.5 DEV snapshot
+(boots the installer, runs both phases, produces a base image). Expect rough
+edges until each path has more real-world mileage. See `docs/DESIGN.md` for the
 architecture.
