@@ -33,7 +33,8 @@ Terraform, no Vagrant: just `bash`, `qemu-system-x86_64`, and `genisoimage`.
 One time per machine:
 
 ```sh
-dfly-vm build-base            # fetch ISO + unattended install -> base image
+dfly-vm build-base            # fetch release ISO + unattended install -> base image
+dfly-vm build-base --snapshot # ...or build from the latest DEV snapshot instead
 ```
 
 In any project that has a `.dfly-vm.toml` (see `examples/`):

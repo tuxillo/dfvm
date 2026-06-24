@@ -2,7 +2,9 @@
 # Everything here is optional except what your tests need; sensible defaults apply.
 
 # name = "my-project"          # VM identity; defaults to the project dir name
-image_version = "6.4.2"         # base image to clone (must be built: dfly-vm build-base)
+image_version = "6.4.2"         # base image to clone (built via: dfly-vm build-base)
+                                # use "snapshot" for the latest DEV build
+                                # (built via: dfly-vm build-base --snapshot)
 memory        = "8G"
 cpus          = 4
 swap_size     = "4G"

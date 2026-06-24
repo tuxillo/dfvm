@@ -16,7 +16,7 @@ _installer_dir() { echo "${DFLY_VM_ROOT}/lib/installer"; }
 # Fail early with a clear message if a required host tool is missing.
 _build_base_check_deps() {
     local missing=0 c
-    for c in qemu-system-x86_64 genisoimage qemu-img curl bunzip2; do
+    for c in qemu-system-x86_64 genisoimage qemu-img curl bunzip2 sha256sum; do
         if ! command -v "$c" >/dev/null 2>&1; then
             echo "error: required tool not found: $c" >&2
             missing=1
@@ -34,24 +34,47 @@ _build_base_check_deps() {
 }
 
 cmd_build_base() {
-    local version="$DFLY_VERSION" force=0
+    local version="$DFLY_VERSION" force=0 snapshot=0
     while [ "$#" -gt 0 ]; do
         case "$1" in
-            --version) version="$2"; shift 2 ;;
-            --force)   force=1; shift ;;
+            --version)  version="$2"; shift 2 ;;
+            --snapshot) snapshot=1; shift ;;
+            --force)    force=1; shift ;;
             *) echo "build-base: unknown arg '$1'" >&2; return 1 ;;
         esac
     done
+    # `--version snapshot` is an alias for the snapshot channel.
+    [ "$version" = "snapshot" ] && snapshot=1
 
-    local iso base url installer
-    iso="$(dfly_iso_path "$version")"
+    local iso base url installer sha_url="" buildid=""
+    if [ "$snapshot" -eq 1 ]; then
+        # Snapshot filenames aren't derivable from a version — resolve the newest
+        # by listing the channel, then key the cached ISO by its build id (so a
+        # re-run of the same snapshot reuses the download) while the base keeps
+        # the rolling "snapshot" alias.
+        version="snapshot"
+        echo "Resolving latest DragonFlyBSD snapshot..."
+        local fn
+        if ! fn="$(dfly_snapshot_latest_filename)"; then
+            echo "error: could not resolve a snapshot ISO from:" >&2
+            echo "       ${DFLY_SNAPSHOT_BASE_URL}/" >&2
+            return 1
+        fi
+        buildid="${fn#DragonFly-x86_64-}"; buildid="${buildid%.iso.bz2}"
+        url="${DFLY_SNAPSHOT_BASE_URL}/${fn}"
+        sha_url="${url}.sha256"
+        iso="${DFLY_CACHE_DIR}/dfly-snapshot-${buildid}.iso"
+    else
+        iso="$(dfly_iso_path "$version")"
+        url="$(dfly_download_url "$version")"
+    fi
     base="$(dfly_base_image_path "$version")"
-    url="$(dfly_download_url "$version")"
     installer="$(_installer_dir)"
 
     echo "========================================"
     echo "dfly-vm: building base image for DragonFlyBSD ${version}"
     echo "========================================"
+    [ "$snapshot" -eq 1 ] && echo "  snapshot      : ${buildid}"
     echo "  installer ISO : ${iso}"
     echo "  base image    : ${base}"
     echo "  resources     : mem=${DFLY_MEMORY} cpus=${DFLY_CPUS} disk=${DFLY_DISK_SIZE}"
@@ -102,7 +125,7 @@ cmd_build_base() {
     trap 'rm -rf "${build_dir:-}"; trap - RETURN' RETURN
 
     # --- Fetch installer ISO -------------------------------------------------
-    "${installer}/fetch-dfly-image.sh" "$iso" "$url" || return 1
+    "${installer}/fetch-dfly-image.sh" "$iso" "$url" "$sha_url" || return 1
 
     # run-phase.sh reads the disk / installer ISO / resources from the env.
     export VM_DISK="$work_disk"
@@ -137,6 +160,16 @@ cmd_build_base() {
     if ! mv "$work_disk" "$base"; then
         echo "error: failed to move finished disk to ${base}" >&2
         return 1
+    fi
+
+    # Record which snapshot the rolling base was built from (the alias name alone
+    # can't tell you). First non-comment line is the build id, for easy parsing.
+    if [ "$snapshot" -eq 1 ]; then
+        cat > "${DFLY_IMAGES_DIR}/dfly-snapshot.buildid" <<EOF
+# resolved snapshot backing $(basename "$base")
+${buildid}
+${url}
+EOF
     fi
 
     echo

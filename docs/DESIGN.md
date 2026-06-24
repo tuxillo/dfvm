@@ -38,6 +38,16 @@ COW restore loop. See the conversation history that produced this repo.
 `dfly-vm build-base` runs the unattended installer and produces a golden image.
 Ported from go-synth's `auto-install.sh`, but **only phases 1 and 2**:
 
+Two ISO channels feed this. A **release** (default, `--version V`) has a
+version-derivable URL on the mirror. A **snapshot** (`--snapshot`) is the newest
+DEV build; its filename embeds a date + git revision, so the exact ISO is
+discovered by listing the snapshot directory, verified against its published
+`.sha256`, and cached under the rolling `snapshot` alias
+(`dfly-snapshot-base.qcow2`, with `dfly-snapshot.buildid` recording the resolved
+build). Everything downstream is identical — phases 1+2 don't care which channel
+produced the ISO.
+
+
 - **Phase 1** (`phase1-install.sh`): partition, disklabel, `newfs`/`newfs_hammer2`,
   `cpdup` base system, configure boot loader / fstab / rc.conf / sshd.
 - **Phase 2** (`phase2-update.sh`): `pkg update/upgrade`, install the generic
@@ -93,7 +103,8 @@ Project name defaults to the basename of the project directory; override with
 
 | Command | Behavior |
 |---------|----------|
-| `dfly-vm build-base [--version V]` | one-time: fetch ISO → phases 1+2 → cache base image |
+| `dfly-vm build-base [--version V]` | one-time: fetch release ISO → phases 1+2 → cache base image |
+| `dfly-vm build-base --snapshot` | same, but from the newest DEV snapshot; rolling base `dfly-snapshot-base.qcow2` (consume with `image_version = "snapshot"`) |
 | `dfly-vm up`            | clone base → boot → run provision hook |
 | `dfly-vm ssh [cmd...]`  | interactive shell, or run a command over SSH |
 | `dfly-vm sync`          | rsync project dir → `sync_path` in the VM |

@@ -26,6 +26,13 @@ DFLY_SWAP_SIZE="${DFLY_SWAP_SIZE:-4G}"
 # via dfly_download_url(); set explicitly to override the mirror/URL entirely.
 DFLY_DOWNLOAD_URL="${DFLY_DOWNLOAD_URL:-}"
 
+# Snapshot channel: directory of the latest DEV builds. Unlike a release, a
+# snapshot filename embeds a build date + git revision, so the exact ISO is
+# discovered by listing this directory (dfly_snapshot_latest_filename) rather
+# than derived from a version. `build-base --snapshot` consumes this to build a
+# rolling base under the "snapshot" alias (dfly-snapshot-base.qcow2).
+DFLY_SNAPSHOT_BASE_URL="${DFLY_SNAPSHOT_BASE_URL:-https://avalon.dragonflybsd.org/snapshots/x86_64/assets/releases}"
+
 # ---------------------------------------------------------------------------
 # Shared per-user cache (XDG). The base image lives here ONCE; every project
 # clones from it. See docs/DESIGN.md for the full layout.
@@ -48,6 +55,19 @@ dfly_download_url() {
     else
         echo "https://mirror-master.dragonflybsd.org/iso-images/dfly-x86_64-${1:-$DFLY_VERSION}_REL.iso.bz2"
     fi
+}
+
+# Resolve the newest snapshot installer ISO by listing DFLY_SNAPSHOT_BASE_URL.
+# Snapshot filenames are DragonFly-x86_64-<YYYYMMDD>-<TAG>-v<ver>-<rev>-g<hash>.iso.bz2;
+# pick the highest build date, tie-broken by git revision count. Echoes the bare
+# filename; returns nonzero if the listing can't be fetched or none match (the
+# trailing `grep .` turns "empty result" into a failure exit).
+dfly_snapshot_latest_filename() {
+    curl -fsSL --max-time 60 "${DFLY_SNAPSHOT_BASE_URL}/" 2>/dev/null \
+        | grep -oE 'DragonFly-x86_64-[0-9]{8}-[A-Z]+-v[0-9.]+-[0-9]+-g[0-9a-f]+\.iso\.bz2' \
+        | sort -t- -k3,3r -k6,6nr \
+        | head -n1 \
+        | grep .
 }
 
 # ---------------------------------------------------------------------------
