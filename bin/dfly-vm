@@ -25,7 +25,11 @@ USAGE:
   dfly-vm <command> [args]
 
 ONE-TIME (per machine):
-  build-base [--version V]   Fetch ISO + unattended install -> shared base image
+  build-base [--version V]   Fetch release ISO + unattended install -> shared base
+                             (default version from DFLY_VERSION)
+  build-base --snapshot      Build from the latest DragonFlyBSD DEV snapshot
+                             (rolling base; consume with image_version="snapshot")
+                             Add --force to rebuild an existing base image.
 
 PER-PROJECT (run inside a dir containing .dfly-vm.toml):
   up                         COW-clone the base, boot, run the provision hook
@@ -43,7 +47,8 @@ GLOBAL:
 
 ENVIRONMENT OVERRIDES:
   DFLY_VERSION, DFLY_MEMORY, DFLY_CPUS, DFLY_DISK_SIZE, DFLY_SWAP_SIZE,
-  DFLY_DATA_DIR (cache location; default ~/.local/share/dfly-vm)
+  DFLY_DATA_DIR (cache location; default ~/.local/share/dfly-vm),
+  DFLY_DOWNLOAD_URL (pin a release ISO URL), DFLY_SNAPSHOT_BASE_URL (snapshot dir)
 
 See docs/DESIGN.md for the full architecture.
 EOF
