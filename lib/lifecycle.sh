@@ -118,6 +118,7 @@ _boot_daemonized() {
     fi
     qemu-system-x86_64 \
         -enable-kvm \
+        -cpu host \
         -m "${CFG_memory}" \
         -smp "${CFG_cpus}" \
         -device virtio-scsi-pci,id=scsi0 \
