@@ -6,6 +6,11 @@ QEMU/KVM — built once per machine, then consumed by any number of projects.
 It is a single shell CLI (`dfvm`) plus a small library. No daemon, no
 Terraform, no Vagrant: just `bash`, `qemu-system-x86_64`, and `genisoimage`.
 
+![dfvm demo](docs/demo.gif)
+
+*Clone a throwaway DragonFlyBSD VM, change it, then `dfvm restore` rolls the disk
+back to its pristine provisioned snapshot — the change is gone.*
+
 ## Model
 
 ```
@@ -21,8 +26,8 @@ Terraform, no Vagrant: just `bash`, `qemu-system-x86_64`, and `genisoimage`.
 ```
 
 - **Base image** = a generic, provisioned DragonFlyBSD install (Go, git, rsync,
-  doas, etc.). Built once via the unattended PFI installer (3-phase boot,
-  adapted from [golang/build](https://github.com/golang/build/tree/master/env/dragonfly-amd64)).
+  doas, etc.). Built once via the unattended PFI installer (OS install + base
+  packages, adapted from [golang/build](https://github.com/golang/build/tree/master/env/dragonfly-amd64)).
 - **Per-project VMs** are copy-on-write clones of that base. Spinning one up is a
   `qemu-img create -b base.qcow2 ...` away — seconds, not minutes.
 - Each consuming project carries **only** a `.dfvm.toml` config and a

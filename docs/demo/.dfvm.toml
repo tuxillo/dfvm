@@ -1,0 +1,17 @@
+# Throwaway project used only to record the README demo (see docs/demo.tape).
+# `dfvm up --vm web` creates a VM clone under ~/.local/share/dfvm/vms/demo/web/.
+name          = "demo"
+image_version = "snapshot"   # change to "6.4.2" if that's the base you built
+memory        = "2G"
+cpus          = 2
+sync_path     = "/root/demo"
+
+# One named VM, "web", so the demo can show the `--vm` selector. It is the only
+# declared VM, so the selector-free commands in the tape (ssh / test / status /
+# down) still default to it — no ambiguity.
+[vms.web]
+
+# `dfvm test unit` syncs this dir into the VM, then runs this in sync_path.
+# The trailing marker gives the tape a unique string to Wait on.
+[tests]
+unit = "uname -a && echo TESTS-PASSED"
