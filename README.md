@@ -82,8 +82,45 @@ A consuming repo carries two files (templates in `examples/`):
 
 | File | Purpose |
 |------|---------|
-| `.dfly-vm.toml`        | base `image_version`, resources, ssh/sync settings, `forward_ports`, named test commands |
+| `.dfly-vm.toml`        | base `image_version`, resources, ssh/sync settings, `forward_ports`, optional `[vms.*]` tables, named test commands |
 | `.dfly-vm/provision.sh`| one-time per-clone setup run over SSH as root (the old "phase 3") |
+
+## Multiple VMs per project
+
+A project is a single VM by default. To run several at once (e.g. a server and a
+client, or a small cluster), declare a `[vms.NAME]` table per VM. Each is an
+independent COW clone that inherits the project-level settings and overrides only
+what it needs:
+
+```toml
+name = "cluster"
+image_version = "snapshot"
+memory = "4G"            # project-wide default for every VM
+
+[vms.web]
+forward_ports = ["8080:80"]
+
+[vms.db]
+memory = "8G"            # overrides the default just for this VM
+forward_ports = ["5432:5432"]
+```
+
+Once more than one VM is declared, per-project commands take a selector:
+
+```sh
+dfly-vm up --vm web         # or: -n web
+dfly-vm ssh -n db 'uname -a'
+dfly-vm status              # no selector => shows every VM
+dfly-vm down --all          # act on all (not valid for ssh)
+dfly-vm destroy -n web
+```
+
+Selector flags come first, before any command-specific flags or `ssh`/`test`
+arguments. SSH ports are auto-allocated so VMs never collide there, but give each
+VM its **own** `forward_ports` host ports — two VMs can't bind the same host port
+simultaneously. Clones live under `~/.local/share/dfly-vm/vms/<project>/<vm>/`
+and share one per-project SSH key. (Projects created before multi-VM support are
+migrated into a `default/` instance automatically on first use.)
 
 See [`docs/DESIGN.md`](docs/DESIGN.md) for the full architecture and rationale.
 

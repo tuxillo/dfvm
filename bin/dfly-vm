@@ -36,10 +36,18 @@ PER-PROJECT (run inside a dir containing .dfly-vm.toml):
   ssh [cmd...]               Open a shell (or run a command) in the VM
   sync                       rsync the project dir into the VM (sync_path)
   test [name]                Run a named command from [tests] (omit name to list)
-  status                     Show whether this project's VM is running
+  status                     Show whether this project's VM(s) are running
   restore                    Reset this project's VM to its provisioned state
   down [--force]             Stop this project's VM (--force skips graceful poweroff)
   destroy                    Delete this project's VM clone (base image untouched)
+
+  VM SELECTION (projects may declare several VMs in [vms.*] tables):
+    -n, --vm NAME            Act on the named VM (required when >1 is declared)
+    --all                    Act on every declared VM (not valid for ssh)
+                             Selector flags come first, e.g.:
+                               dfly-vm up --vm web
+                               dfly-vm ssh -n db 'uname -a'
+                               dfly-vm down --all
 
 GLOBAL:
   list                       List cached base images and per-project VMs
@@ -60,14 +68,14 @@ main() {
 
     case "$cmd" in
         build-base)           cmd_build_base "$@" ;;
-        up)                   load_project_config; cmd_up "$@" ;;
-        ssh)                  load_project_config; cmd_ssh "$@" ;;
-        sync)                 load_project_config; cmd_sync "$@" ;;
-        test)                 load_project_config; cmd_test "$@" ;;
-        status)               load_project_config; cmd_status "$@" ;;
-        restore)              load_project_config; cmd_restore "$@" ;;
-        down|stop)            load_project_config; cmd_down "$@" ;;
-        destroy)              load_project_config; cmd_destroy "$@" ;;
+        up)                   run_project_cmd cmd_up "$@" ;;
+        ssh)                  run_project_cmd cmd_ssh "$@" ;;
+        sync)                 run_project_cmd cmd_sync "$@" ;;
+        test)                 run_project_cmd cmd_test "$@" ;;
+        status)               run_project_cmd cmd_status "$@" ;;
+        restore)              run_project_cmd cmd_restore "$@" ;;
+        down|stop)            run_project_cmd cmd_down "$@" ;;
+        destroy)              run_project_cmd cmd_destroy "$@" ;;
         list)                 cmd_list "$@" ;;
         help|-h|--help)       usage ;;
         *)

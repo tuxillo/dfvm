@@ -53,8 +53,11 @@ _alloc_ssh_port() {
     return 1
 }
 
-# Read VM_RUNTIME_ENV (SSH_PORT, PROVISIONED) if present.
+# Read VM_RUNTIME_ENV (SSH_PORT, PROVISIONED, ...) if present. Reset first so a
+# previous instance's values never leak into the next when several VMs are
+# handled in one invocation (e.g. --all).
 _load_runtime() {
+    SSH_PORT=""; PROVISIONED=""; KEYED=""; IMAGE_VERSION=""; BASE_IMAGE=""
     if [ -f "$VM_RUNTIME_ENV" ]; then
         # shellcheck disable=SC1090
         source "$VM_RUNTIME_ENV"
@@ -256,6 +259,94 @@ _make_keyinstall_iso() {
     rm -rf "$data_dir"
 }
 
+# --- VM selection / dispatch ----------------------------------------------
+
+# Consume LEADING VM-selector flags (-n/--vm NAME, --all) from a command's
+# args, leaving the rest (command-specific flags, ssh/test passthrough) intact.
+# Only leading flags are taken, so `dfly-vm ssh -n web uname -n` forwards the
+# trailing `-n` to the guest. Sets SELECTED_VM, ALL_VMS, and the SEL_REST array.
+declare -ga SEL_REST
+_parse_selector() {
+    SELECTED_VM=""; ALL_VMS=0; SEL_REST=()
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            -n|--vm)
+                if [ "$#" -lt 2 ]; then
+                    echo "error: ${1} needs a VM name" >&2
+                    return 1
+                fi
+                SELECTED_VM="$2"; shift 2 ;;
+            --all) ALL_VMS=1; shift ;;
+            *) break ;;
+        esac
+    done
+    SEL_REST=("$@")
+}
+
+# Resolve which instance(s) a command should act on into the TARGETS array,
+# applying the selector and per-command policy. With no selector: a lone VM is
+# implied; multiple VMs require --vm/--all, except read-only `cmd_status` which
+# defaults to listing them all.
+declare -ga TARGETS
+_resolve_targets() {
+    local fn="$1" n
+    local -a all=()
+    while IFS= read -r n; do all+=("$n"); done < <(project_instances)
+    TARGETS=()
+
+    if [ "$ALL_VMS" = "1" ]; then
+        if [ "$fn" = "cmd_ssh" ]; then
+            echo "error: --all is not valid for ssh (it opens an interactive session)" >&2
+            return 1
+        fi
+        TARGETS=("${all[@]}")
+        return 0
+    fi
+
+    if [ -n "$SELECTED_VM" ]; then
+        if ! instance_known "$SELECTED_VM"; then
+            echo "error: '${PROJECT_NAME}' has no VM named '${SELECTED_VM}'." >&2
+            echo "       available: ${all[*]}" >&2
+            return 1
+        fi
+        TARGETS=("$SELECTED_VM")
+        return 0
+    fi
+
+    if [ "${#all[@]}" -eq 1 ]; then
+        TARGETS=("${all[0]}")
+        return 0
+    fi
+
+    # Multiple VMs, no selector.
+    if [ "$fn" = "cmd_status" ]; then
+        TARGETS=("${all[@]}")
+        return 0
+    fi
+    echo "error: '${PROJECT_NAME}' declares multiple VMs: ${all[*]}" >&2
+    echo "       pick one with --vm NAME, or act on all with --all." >&2
+    return 1
+}
+
+# Load the project config, resolve targets, and run a per-VM command once per
+# selected instance (rebuilding the effective CFG_* via _select_vm each time).
+# Returns nonzero if any instance fails.
+run_project_cmd() {
+    local fn="$1"; shift
+    load_project_config || return 1
+    _parse_selector "$@" || return 1
+    _resolve_targets "$fn" || return 1
+
+    local t rc=0 multi=0
+    [ "${#TARGETS[@]}" -gt 1 ] && multi=1
+    for t in "${TARGETS[@]}"; do
+        _select_vm "$t"
+        [ "$multi" -eq 1 ] && echo "=== ${VM_LABEL} ==="
+        "$fn" "${SEL_REST[@]}" || rc=1
+    done
+    return "$rc"
+}
+
 # --- commands --------------------------------------------------------------
 
 cmd_up() {
@@ -265,7 +356,7 @@ cmd_up() {
     _load_runtime
 
     if _is_running; then
-        echo "VM '${PROJECT_NAME}' already running (pid $(cat "$VM_PID_FILE"), ssh port ${SSH_PORT:-?})"
+        echo "VM '${VM_LABEL}' already running (pid $(cat "$VM_PID_FILE"), ssh port ${SSH_PORT:-?})"
         return 0
     fi
 
@@ -281,7 +372,7 @@ cmd_up() {
         # Existing clone: it must match the configured version, and the base it
         # was built from must still exist (its overlay references it absolutely).
         if [ -n "${IMAGE_VERSION:-}" ] && [ "${IMAGE_VERSION}" != "$CFG_image_version" ]; then
-            echo "error: clone '${PROJECT_NAME}' was built from image_version ${IMAGE_VERSION}," >&2
+            echo "error: clone '${VM_LABEL}' was built from image_version ${IMAGE_VERSION}," >&2
             echo "       but .dfly-vm.toml now requests ${CFG_image_version}." >&2
             echo "       run 'dfly-vm destroy' to rebuild this project from ${CFG_image_version}." >&2
             return 1
@@ -338,7 +429,7 @@ cmd_up() {
         KEYED=1
     fi
 
-    echo "Booting VM '${PROJECT_NAME}' (mem=${CFG_memory} cpus=${CFG_cpus})..."
+    echo "Booting VM '${VM_LABEL}' (mem=${CFG_memory} cpus=${CFG_cpus})..."
     if ! _boot_with_free_port; then
         echo "error: VM failed to start (could not bind a free SSH port)" >&2
         return 1
@@ -382,13 +473,13 @@ cmd_up() {
         fi
     fi
 
-    echo "✓ VM '${PROJECT_NAME}' is up (ssh port ${port}). Try: dfly-vm ssh 'uname -a'"
+    echo "✓ VM '${VM_LABEL}' is up (ssh port ${port}). Try: dfly-vm ssh 'uname -a'"
 }
 
 cmd_ssh() {
     _load_runtime
     if [ -z "${SSH_PORT:-}" ] || ! _is_running; then
-        echo "error: VM '${PROJECT_NAME}' is not running. Run: dfly-vm up" >&2
+        echo "error: VM '${VM_LABEL}' is not running. Run: dfly-vm up" >&2
         return 1
     fi
     # shellcheck disable=SC2046
@@ -398,7 +489,7 @@ cmd_ssh() {
 cmd_sync() {
     _load_runtime
     if [ -z "${SSH_PORT:-}" ] || ! _is_running; then
-        echo "error: VM '${PROJECT_NAME}' is not running. Run: dfly-vm up" >&2
+        echo "error: VM '${VM_LABEL}' is not running. Run: dfly-vm up" >&2
         return 1
     fi
     if [ -z "${CFG_sync_path:-}" ]; then
@@ -457,10 +548,10 @@ cmd_test() {
 cmd_status() {
     _load_runtime
     if _is_running; then
-        echo "VM '${PROJECT_NAME}': RUNNING (pid $(cat "$VM_PID_FILE"), ssh port ${SSH_PORT:-?})"
+        echo "VM '${VM_LABEL}': RUNNING (pid $(cat "$VM_PID_FILE"), ssh port ${SSH_PORT:-?})"
         echo "  ssh: dfly-vm ssh"
     else
-        echo "VM '${PROJECT_NAME}': stopped"
+        echo "VM '${VM_LABEL}': stopped"
     fi
     if [ -f "$VM_DISK" ]; then
         echo "  disk: ${VM_DISK} (provisioned=${PROVISIONED:-0})"
@@ -473,7 +564,7 @@ cmd_restore() {
     local snap
     snap="$(_provisioned_image)"
     if [ ! -f "$snap" ]; then
-        echo "error: no provisioned snapshot for '${PROJECT_NAME}': ${snap}" >&2
+        echo "error: no provisioned snapshot for '${VM_LABEL}': ${snap}" >&2
         echo "       run 'dfly-vm up' first (it snapshots after provisioning)." >&2
         return 1
     fi
@@ -485,7 +576,7 @@ cmd_restore() {
     fi
     echo "Stopping VM..."
     _stop_vm 1   # discarding the live disk anyway; no need to flush the guest
-    echo "Restoring '${PROJECT_NAME}' to provisioned state (COW reset)..."
+    echo "Restoring '${VM_LABEL}' to provisioned state (COW reset)..."
     rm -f "$VM_DISK" "$VM_SWAP"
     if ! qemu-img create -f qcow2 -F qcow2 -b "$snap" "$VM_DISK" >/dev/null; then
         echo "error: failed to restore from snapshot" >&2
@@ -500,14 +591,14 @@ cmd_down() {
         -f|--force) force=1 ;;
     esac
     if ! _is_running; then
-        echo "VM '${PROJECT_NAME}': already stopped"
+        echo "VM '${VM_LABEL}': already stopped"
         rm -f "$VM_PID_FILE"
         return 0
     fi
     if [ "$force" = "1" ]; then
-        echo "Stopping VM '${PROJECT_NAME}' (forced)..."
+        echo "Stopping VM '${VM_LABEL}' (forced)..."
     else
-        echo "Stopping VM '${PROJECT_NAME}'..."
+        echo "Stopping VM '${VM_LABEL}'..."
     fi
     _stop_vm "$force"
     echo "✓ stopped"
@@ -516,13 +607,32 @@ cmd_down() {
 cmd_destroy() {
     _stop_vm 1   # about to delete the clone; skip the graceful poweroff
     if [ ! -d "$VM_HOME" ]; then
-        echo "VM '${PROJECT_NAME}': nothing to destroy"
+        echo "VM '${VM_LABEL}': nothing to destroy"
         return 0
     fi
     # Safety: only ever remove this project's VM dir, never the shared base.
     echo "Destroying VM clone: ${VM_HOME}"
     rm -rf "$VM_HOME"
     echo "✓ destroyed (shared base image untouched)"
+}
+
+# Print one instance line: "    <name>   running|stopped (port, provisioned=N)".
+_list_instance() {
+    local dir="$1" name running="stopped" port="" prov="" pid
+    name="$(basename "$dir")"
+    if [ -f "${dir}/vm.pid" ] && kill -0 "$(cat "${dir}/vm.pid" 2>/dev/null)" 2>/dev/null; then
+        running="running"
+    fi
+    if [ -f "${dir}/runtime.env" ]; then
+        # shellcheck disable=SC1090,SC1091
+        port="$(. "${dir}/runtime.env"; echo "${SSH_PORT:-}")"
+        # shellcheck disable=SC1090,SC1091
+        prov="$(. "${dir}/runtime.env"; echo "${PROVISIONED:-0}")"
+    fi
+    printf "    %-16s %-8s" "$name" "$running"
+    [ -n "$port" ] && printf " ssh-port=%s" "$port"
+    [ -n "$prov" ] && printf " provisioned=%s" "$prov"
+    printf "\n"
 }
 
 cmd_list() {
@@ -533,9 +643,25 @@ cmd_list() {
         echo "  (none — run: dfly-vm build-base)"
     fi
     echo "Project VMs (${DFLY_VMS_DIR}):"
-    if [ -d "$DFLY_VMS_DIR" ] && [ -n "$(ls -A "$DFLY_VMS_DIR" 2>/dev/null)" ]; then
-        ls -1 "$DFLY_VMS_DIR" 2>/dev/null | sed 's/^/  /'
-    else
+    if [ ! -d "$DFLY_VMS_DIR" ] || [ -z "$(ls -A "$DFLY_VMS_DIR" 2>/dev/null)" ]; then
         echo "  (none)"
+        return 0
     fi
+    local proj inst had_inst
+    for proj in "$DFLY_VMS_DIR"/*/; do
+        [ -d "$proj" ] || continue
+        echo "  $(basename "$proj")"
+        if [ -f "${proj}disk.qcow2" ]; then
+            # Pre-migration flat layout (migrated on next per-project command).
+            echo "    (unmigrated single-VM layout — run any dfly-vm command here)"
+            continue
+        fi
+        had_inst=0
+        for inst in "$proj"*/; do
+            [ -d "$inst" ] || continue
+            had_inst=1
+            _list_instance "$inst"
+        done
+        [ "$had_inst" -eq 0 ] && echo "    (no VM clones)"
+    done
 }

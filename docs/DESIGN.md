@@ -30,6 +30,13 @@ COW restore loop. See the conversation history that produced this repo.
   forwarded; other guest ports are reached from the host only via
   `forward_ports` in `.dfly-vm.toml` (expanded into `hostfwd` clauses at boot).
   Tradeoffs: no VM-to-VM connectivity, host→guest only on forwarded ports.
+- **One or many VMs per project.** A project is a single VM by default; it may
+  declare additional VMs in `[vms.NAME]` tables, each an independent COW clone
+  that inherits the project-level config and overrides only what it needs. Every
+  per-project command takes a `-n/--vm NAME` selector (or `--all`); with no
+  `[vms.*]` table the single VM is named `default` and no selector is required.
+  SSH ports auto-allocate (never collide), but `forward_ports` host ports are
+  per-VM and must be distinct across concurrently-running VMs.
 
 ## Layers
 
@@ -89,15 +96,19 @@ ${XDG_DATA_HOME:-~/.local/share}/dfly-vm/
 │   └── dfly-<ver>-base.qcow2          # the golden base (built once)
 └── vms/
     └── <project-name>/
-        ├── disk.qcow2                 # COW clone (backing = base image)
-        ├── swap.qcow2
-        ├── id_ed25519[.pub]           # per-project SSH key
-        ├── vm.pid
-        └── runtime.env                # allocated SSH port, provisioned flag
+        ├── id_ed25519[.pub]           # SSH key, shared by every VM in the project
+        └── <vm-name>/                 # one dir per VM ("default" if none declared)
+            ├── disk.qcow2             # COW clone (backing = base image)
+            ├── swap.qcow2
+            ├── provisioned.qcow2      # post-provision snapshot (for `restore`)
+            ├── vm.pid
+            └── runtime.env            # allocated SSH port, provisioned flag
 ```
 
 Project name defaults to the basename of the project directory; override with
-`name =` in `.dfly-vm.toml`.
+`name =` in `.dfly-vm.toml`. VM names come from the `[vms.NAME]` tables (or the
+implicit `default`). A pre-multi-VM project whose state sat directly under
+`vms/<project>/` is migrated into `vms/<project>/default/` on first use.
 
 ## CLI surface
 
@@ -113,7 +124,11 @@ Project name defaults to the basename of the project directory; override with
 | `dfly-vm restore`       | reset this project's clone to provisioned state |
 | `dfly-vm down`          | stop the VM (graceful, then force) |
 | `dfly-vm destroy`       | delete this project's clone (base untouched) |
-| `dfly-vm list`          | list base images and per-project VMs in the cache |
+| `dfly-vm list`          | list base images and per-project VMs (grouped by project) in the cache |
+
+Per-project commands accept a leading `-n`/`--vm NAME` selector, or `--all`
+(invalid for `ssh`). When a project declares more than one VM the selector is
+required, except `status`, which defaults to reporting every VM.
 
 ## Forward compatibility
 

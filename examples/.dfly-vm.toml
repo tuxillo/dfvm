@@ -29,3 +29,22 @@ unit  = "go test -v -short ./..."
 all   = "go test -v ./..."
 # Example of a root/mount test (the reason a VM exists at all):
 # phase4 = "doas go test -v ./internal/worker/..."
+
+# ---------------------------------------------------------------------------
+# MULTIPLE VMs (optional). Declare a [vms.NAME] table per VM. Each one is an
+# independent COW clone and inherits everything above; list only what differs.
+# Commands then need a selector: `dfly-vm up --vm web`, `dfly-vm ssh -n db`,
+# `dfly-vm status` (all), `dfly-vm down --all`. With no [vms.*] table the project
+# is a single VM named "default" and no selector is needed.
+#
+# Give each VM its OWN forward_ports host ports — two VMs can't bind the same
+# host port at once (SSH is auto-allocated, so it never collides).
+# ---------------------------------------------------------------------------
+# [vms.web]
+# memory        = "4G"
+# forward_ports = ["8080:80"]
+#
+# [vms.db]
+# memory        = "8G"
+# cpus          = 6
+# forward_ports = ["5432:5432"]

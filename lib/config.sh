@@ -73,20 +73,35 @@ dfly_snapshot_latest_filename() {
 # ---------------------------------------------------------------------------
 # Project config (.dfly-vm.toml) — the consuming-project contract.
 #
-# After load_project_config, the following are set:
+# A project may declare more than one VM. After load_project_config, the
+# PROJECT-LEVEL config (defaults shared by every VM) is in CFG_*:
 #   CFG_name, CFG_image_version, CFG_memory, CFG_cpus, CFG_swap_size,
 #   CFG_ssh_port (optional; 0/empty => auto-allocate), CFG_sync_path,
 #   CFG_provision, CFG_forward_ports (optional TOML array of "HOST:GUEST" TCP
 #   forwards, e.g. ["8080:80","5432:5432"]; expanded into usermode hostfwd
-#   clauses at boot — see lifecycle.sh)
-# and the associative array DFLY_TESTS[name]=command for the [tests] table.
+#   clauses at boot — see lifecycle.sh), CFG_exclude.
+# The same values are snapshotted into PCFG_* as the immutable project base.
 #
-# Per-VM runtime paths (set by _set_project_paths):
-#   PROJECT_DIR, PROJECT_NAME, VM_HOME, VM_DISK, VM_SWAP, VM_SSH_KEY,
+# Declared VMs live in [vms.NAME] tables. Their names are collected into the
+# DFLY_VMS_DECLARED array; each per-VM override key is stored as
+# VMCFG_<name>_<key>. A project with NO [vms.*] tables behaves as a single VM
+# named "default" built from the project-level config (backward compatible).
+#
+# _select_vm <name> overlays VMCFG_<name>_* onto the PCFG_* base to produce the
+# effective CFG_* for that instance, then sets the per-VM paths. The associative
+# array DFLY_TESTS[name]=command ([tests] table) stays project-level.
+#
+# Per-VM runtime paths (set by _set_project_paths PROJECT INSTANCE):
+#   PROJECT_DIR, PROJECT_NAME, PROJECT_VMS_DIR, VM_NAME, VM_LABEL,
+#   VM_HOME, VM_DISK, VM_SWAP, VM_SSH_KEY (shared per project),
 #   VM_PID_FILE, VM_RUNTIME_ENV
 # ---------------------------------------------------------------------------
 
 declare -gA DFLY_TESTS
+declare -ga DFLY_VMS_DECLARED
+
+# Keys a [vms.NAME] table may override from the project-level config.
+DFLY_VM_OVERRIDE_KEYS="image_version memory cpus swap_size sync_path provision forward_ports exclude"
 
 # Walk up from $PWD to find the project root containing .dfly-vm.toml.
 find_project_config() {
@@ -112,6 +127,17 @@ _parse_toml() {
         [ "${line:0:1}" = "#" ] && continue
         if [[ "$line" =~ ^\[(.+)\]$ ]]; then
             section="${BASH_REMATCH[1]}"
+            # Register a declared VM the first time its [vms.NAME] table appears.
+            if [[ "$section" == vms.* ]]; then
+                local vmn="${section#vms.}" x seen=0
+                if [[ ! "$vmn" =~ ^[A-Za-z0-9_]+$ ]]; then
+                    echo "error: invalid VM name in [${section}]" >&2
+                    echo "       VM names may use letters, digits, and underscores only." >&2
+                    return 1
+                fi
+                for x in "${DFLY_VMS_DECLARED[@]}"; do [ "$x" = "$vmn" ] && seen=1; done
+                [ "$seen" -eq 0 ] && DFLY_VMS_DECLARED+=("$vmn")
+            fi
             continue
         fi
         if [[ "$line" =~ ^([A-Za-z0-9_]+)[[:space:]]*=[[:space:]]*(.*)$ ]]; then
@@ -126,6 +152,8 @@ _parse_toml() {
             fi
             if [ "$section" = "tests" ]; then
                 DFLY_TESTS["$key"]="$val"
+            elif [[ "$section" == vms.* ]]; then
+                printf -v "VMCFG_${section#vms.}_${key}" '%s' "$val"
             else
                 printf -v "CFG_${key}" '%s' "$val"
             fi
@@ -148,9 +176,10 @@ load_project_config() {
     CFG_swap_size=""; CFG_ssh_port=""; CFG_sync_path=""; CFG_provision=""
     CFG_exclude=""; CFG_forward_ports=""
     DFLY_TESTS=()
-    _parse_toml "$cfg"
+    DFLY_VMS_DECLARED=()
+    _parse_toml "$cfg" || return 1
 
-    # Defaults.
+    # Project-level defaults (inherited by every VM unless a [vms.*] overrides).
     CFG_name="${CFG_name:-$(basename "$PROJECT_DIR")}"
     CFG_image_version="${CFG_image_version:-$DFLY_VERSION}"
     CFG_memory="${CFG_memory:-$DFLY_MEMORY}"
@@ -158,17 +187,86 @@ load_project_config() {
     CFG_swap_size="${CFG_swap_size:-$DFLY_SWAP_SIZE}"
     CFG_provision="${CFG_provision:-.dfly-vm/provision.sh}"
 
-    _set_project_paths "$CFG_name"
+    # Snapshot the project base into PCFG_* so _select_vm can re-derive the
+    # effective CFG_* for each instance from a stable starting point (important
+    # when operating on several VMs in one invocation, e.g. --all).
+    local k cfgv
+    for k in $DFLY_VM_OVERRIDE_KEYS; do
+        cfgv="CFG_${k}"
+        printf -v "PCFG_${k}" '%s' "${!cfgv-}"
+    done
+
+    PROJECT_NAME="$CFG_name"
+    PROJECT_VMS_DIR="${DFLY_VMS_DIR}/${PROJECT_NAME}"
+    _migrate_flat_layout || return 1
+}
+
+# Names of every VM this project addresses: the declared [vms.*] tables, or the
+# implicit single "default" VM when none are declared.
+project_instances() {
+    if [ "${#DFLY_VMS_DECLARED[@]}" -gt 0 ]; then
+        printf '%s\n' "${DFLY_VMS_DECLARED[@]}"
+    else
+        echo "default"
+    fi
+}
+
+# True if $1 is a VM this project addresses.
+instance_known() {
+    local want="$1" n
+    while IFS= read -r n; do [ "$n" = "$want" ] && return 0; done < <(project_instances)
+    return 1
+}
+
+# Compute the effective CFG_* for instance $1 by overlaying its VMCFG_* overrides
+# onto the PCFG_* project base, then wire up its per-VM paths. Safe to call
+# repeatedly (each call rebuilds CFG_* from the stable PCFG_* base).
+_select_vm() {
+    local name="$1" k pv ov
+    for k in $DFLY_VM_OVERRIDE_KEYS; do
+        pv="PCFG_${k}"; ov="VMCFG_${name}_${k}"
+        if [ -n "${!ov+x}" ]; then
+            printf -v "CFG_${k}" '%s' "${!ov}"
+        else
+            printf -v "CFG_${k}" '%s' "${!pv-}"
+        fi
+    done
+    _set_project_paths "$PROJECT_NAME" "$name"
 }
 
 _set_project_paths() {
     PROJECT_NAME="$1"
-    VM_HOME="${DFLY_VMS_DIR}/${PROJECT_NAME}"
+    VM_NAME="$2"
+    VM_LABEL="${PROJECT_NAME}/${VM_NAME}"
+    PROJECT_VMS_DIR="${DFLY_VMS_DIR}/${PROJECT_NAME}"
+    VM_HOME="${PROJECT_VMS_DIR}/${VM_NAME}"
     VM_DISK="${VM_HOME}/disk.qcow2"
     VM_SWAP="${VM_HOME}/swap.qcow2"
-    VM_SSH_KEY="${VM_HOME}/id_ed25519"
+    VM_SSH_KEY="${PROJECT_VMS_DIR}/id_ed25519"   # shared by every VM in the project
     VM_PID_FILE="${VM_HOME}/vm.pid"
     VM_RUNTIME_ENV="${VM_HOME}/runtime.env"   # written at `up`: SSH_PORT, PROVISIONED
+}
+
+# Migrate a pre-multi-VM project (state directly under $DFLY_VMS_DIR/<project>/)
+# into the new per-VM layout by relocating it under a "default/" instance. The
+# shared SSH key already sits at the project root, which is its new home, so it
+# stays put. No-op for already-migrated or never-created projects.
+_migrate_flat_layout() {
+    local pdir="$PROJECT_VMS_DIR"
+    [ -f "${pdir}/disk.qcow2" ] || return 0    # not the old flat layout
+    [ -d "${pdir}/default" ] && return 0       # already migrated
+    if [ -f "${pdir}/vm.pid" ] && kill -0 "$(cat "${pdir}/vm.pid" 2>/dev/null)" 2>/dev/null; then
+        echo "error: '${PROJECT_NAME}' uses the old single-VM layout and is running." >&2
+        echo "       run 'dfly-vm down' first so it can be migrated to the per-VM layout." >&2
+        return 1
+    fi
+    echo "Migrating '${PROJECT_NAME}' to the per-VM layout (-> default/)..." >&2
+    mkdir -p "${pdir}/default"
+    local f
+    for f in disk.qcow2 swap.qcow2 provisioned.qcow2 runtime.env vm.pid keyinstall.iso; do
+        [ -e "${pdir}/${f}" ] && mv "${pdir}/${f}" "${pdir}/default/"
+    done
+    return 0   # never leak the loop's final test result (set -e safety)
 }
 
 # SSH option string for reaching a project VM (depends on runtime SSH_PORT).
