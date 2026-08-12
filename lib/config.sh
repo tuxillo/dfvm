@@ -101,7 +101,11 @@ declare -gA DFLY_TESTS
 declare -ga DFLY_VMS_DECLARED
 
 # Keys a [vms.NAME] table may override from the project-level config.
-DFLY_VM_OVERRIDE_KEYS="image_version memory cpus swap_size sync_path provision forward_ports exclude"
+DFLY_VM_OVERRIDE_KEYS="image_version memory cpus swap_size ssh_port sync_path provision forward_ports exclude"
+
+# Keys accepted at the project (top) level: `name` plus everything a VM may
+# override. Anything else is a typo and is rejected by _parse_toml.
+DFLY_TOPLEVEL_KEYS="name ${DFLY_VM_OVERRIDE_KEYS}"
 
 # Walk up from $PWD to find the project root containing .dfly-vm.toml.
 find_project_config() {
@@ -116,27 +120,40 @@ find_project_config() {
     return 1
 }
 
+# True if space-list $2 contains word $1 (whitespace-delimited exact match).
+_word_in_list() { [[ " $2 " == *" $1 "* ]]; }
+
 # Minimal TOML subset parser: `key = "value"` / `key = 4`, and a [tests] table.
 # Intentionally tiny (no deps). Full-line comments (#...) and blank lines ignored,
 # as are inline comments after a value (a `#` inside a quoted string is kept).
+# Unknown sections/keys are rejected (see the allowlists) so typos fail loudly.
 _parse_toml() {
-    local file="$1" section="" line key val
+    local file="$1" section="" line key val lineno=0
     while IFS= read -r line || [ -n "$line" ]; do
+        lineno=$((lineno + 1))
         line="${line#"${line%%[![:space:]]*}"}"   # ltrim
         [ -z "$line" ] && continue
         [ "${line:0:1}" = "#" ] && continue
         if [[ "$line" =~ ^\[(.+)\]$ ]]; then
             section="${BASH_REMATCH[1]}"
-            # Register a declared VM the first time its [vms.NAME] table appears.
-            if [[ "$section" == vms.* ]]; then
+            # Only [tests] and [vms.NAME] tables are recognized; anything else
+            # (e.g. a mistyped [test]) is rejected so it can't silently no-op.
+            if [ "$section" = "tests" ]; then
+                :
+            elif [[ "$section" == vms.* ]]; then
+                # Register the declared VM the first time its table appears.
                 local vmn="${section#vms.}" x seen=0
                 if [[ ! "$vmn" =~ ^[A-Za-z0-9_]+$ ]]; then
-                    echo "error: invalid VM name in [${section}]" >&2
+                    echo "error: ${file}:${lineno}: invalid VM name in [${section}]" >&2
                     echo "       VM names may use letters, digits, and underscores only." >&2
                     return 1
                 fi
                 for x in "${DFLY_VMS_DECLARED[@]}"; do [ "$x" = "$vmn" ] && seen=1; done
                 [ "$seen" -eq 0 ] && DFLY_VMS_DECLARED+=("$vmn")
+            else
+                echo "error: ${file}:${lineno}: unknown section [${section}]" >&2
+                echo "       expected [tests] or [vms.NAME]." >&2
+                return 1
             fi
             continue
         fi
@@ -150,11 +167,24 @@ _parse_toml() {
                 val="${val%%#*}"                          # drop inline comment
                 val="${val%"${val##*[![:space:]]}"}"      # rtrim
             fi
+            # [tests] keys are arbitrary command names; config keys are validated
+            # against their allowlist so a typo (e.g. `memroy`) fails loudly
+            # instead of being silently dropped.
             if [ "$section" = "tests" ]; then
                 DFLY_TESTS["$key"]="$val"
             elif [[ "$section" == vms.* ]]; then
+                if ! _word_in_list "$key" "$DFLY_VM_OVERRIDE_KEYS"; then
+                    echo "error: ${file}:${lineno}: unknown key '${key}' in [${section}]" >&2
+                    echo "       a [vms.*] table may set: ${DFLY_VM_OVERRIDE_KEYS}." >&2
+                    return 1
+                fi
                 printf -v "VMCFG_${section#vms.}_${key}" '%s' "$val"
             else
+                if ! _word_in_list "$key" "$DFLY_TOPLEVEL_KEYS"; then
+                    echo "error: ${file}:${lineno}: unknown key '${key}'" >&2
+                    echo "       valid keys: ${DFLY_TOPLEVEL_KEYS}." >&2
+                    return 1
+                fi
                 printf -v "CFG_${key}" '%s' "$val"
             fi
         fi

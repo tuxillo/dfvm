@@ -111,11 +111,36 @@ _forward_hostfwd_args() {
     printf '%s' "$out"
 }
 
+# Verify every CFG_forward_ports HOST port is free on the host before boot, so a
+# collision (commonly two of this project's VMs claiming the same host port)
+# fails here with the offending port named — instead of surfacing 8 boot attempts
+# later as a misleading "could not bind a free SSH port" (the SSH port is
+# auto-allocated and never the real cause). Assumes CFG_forward_ports already
+# validated by _forward_hostfwd_args. Returns 1 on the first busy port.
+_check_forward_ports_free() {
+    local raw="${CFG_forward_ports:-}" entry host
+    raw="${raw#[}"; raw="${raw%]}"
+    raw="${raw//,/ }"
+    raw="${raw//\"/}"
+    for entry in $raw; do
+        [ -z "$entry" ] && continue
+        host="${entry%%:*}"
+        if ! _port_free "$host"; then
+            echo "error: forward_ports host port ${host} is already in use on this host." >&2
+            echo "       another process or VM holds it — give this VM its own host port" >&2
+            echo "       (two VMs in one project must not share a forward_ports host port)." >&2
+            return 1
+        fi
+    done
+    return 0
+}
+
 # Boot the clone daemonized with SSH forwarded to $1, plus any project port
-# forwards in $FORWARD_HOSTFWD (set once by cmd_up via _forward_hostfwd_args).
-# virtio-scsi disk (lun0) + swap (lun1), exactly as go-synth start-vm.sh.
+# forwards in $2 (a ",hostfwd=..." string from _forward_hostfwd_args, passed
+# explicitly rather than via a dynamically-scoped global so the coupling is
+# visible). virtio-scsi disk (lun0) + swap (lun1), exactly as go-synth start-vm.sh.
 _boot_daemonized() {
-    local port="$1"
+    local port="$1" fwd="${2:-}"
     if [ ! -f "$VM_SWAP" ]; then
         qemu-img create -f qcow2 "$VM_SWAP" "$CFG_swap_size" >/dev/null
     fi
@@ -130,24 +155,43 @@ _boot_daemonized() {
         -drive file="${VM_SWAP}",if=none,format=qcow2,cache=none,id=swapscsi \
         -device scsi-hd,drive=swapscsi,bus=scsi0.0,lun=1 \
         -net nic,model=virtio \
-        -net user,hostfwd=tcp::"${port}"-:22"${FORWARD_HOSTFWD:-}" \
+        -net user,hostfwd=tcp::"${port}"-:22"${fwd}" \
         -daemonize \
         -pidfile "${VM_PID_FILE}" \
         -display none
     [ -f "$VM_PID_FILE" ]
 }
 
-# Allocate a free port and boot daemonized, retrying if QEMU can't bind the
-# hostfwd port. The bind is the only authoritative free-port test, so this closes
-# the probe→bind TOCTOU window (incl. two concurrent `up`s racing the same port).
-# Sets BOOT_PORT on success.
+# Boot daemonized, forwarding project ports from $1 (a hostfwd string). Sets
+# BOOT_PORT on success.
+#
+# If the project/VM pins ssh_port (CFG_ssh_port set and non-zero), that exact
+# port is used — a single attempt with a clear error if it can't bind (retrying
+# a pinned port is pointless). Otherwise a free port is auto-allocated, retrying
+# if QEMU can't bind: the bind is the only authoritative free-port test, so this
+# closes the probe→bind TOCTOU window (incl. two concurrent `up`s racing a port).
 _boot_with_free_port() {
+    local fwd="${1:-}"
+
+    if [ -n "${CFG_ssh_port:-}" ] && [ "${CFG_ssh_port}" != "0" ]; then
+        rm -f "$VM_PID_FILE"
+        _write_runtime "$CFG_ssh_port" "${PROVISIONED:-0}"
+        if _boot_daemonized "$CFG_ssh_port" "$fwd"; then
+            BOOT_PORT="$CFG_ssh_port"
+            return 0
+        fi
+        rm -f "$VM_PID_FILE"
+        echo "error: could not bind pinned ssh_port ${CFG_ssh_port} — is it already in use?" >&2
+        echo "       clear ssh_port in .dfly-vm.toml to auto-allocate, or pick a free port." >&2
+        return 1
+    fi
+
     local port _
     for _ in 1 2 3 4 5 6 7 8; do
         port="$(_alloc_ssh_port)" || return 1
         rm -f "$VM_PID_FILE"            # ensure the pidfile reflects this attempt
         _write_runtime "$port" "${PROVISIONED:-0}"
-        if _boot_daemonized "$port"; then
+        if _boot_daemonized "$port" "$fwd"; then
             BOOT_PORT="$port"
             return 0
         fi
@@ -283,6 +327,23 @@ _parse_selector() {
     SEL_REST=("$@")
 }
 
+# Reject a selector flag that appears AFTER the leading position (i.e. left in
+# SEL_REST), so `dfly-vm down --force --all` fails loudly instead of silently
+# ignoring the misplaced `--all`. Not applied to `ssh`, whose trailing args are a
+# remote command where -n/--all are legitimate (e.g. `dfly-vm ssh uname -n`).
+_reject_late_selectors() {
+    local a
+    for a in "$@"; do
+        case "$a" in
+            -n|--vm|--all)
+                echo "error: selector flag '${a}' must come before the command's arguments." >&2
+                echo "       put it first, e.g. 'dfly-vm up --vm web' (not 'up ... --vm web')." >&2
+                return 1 ;;
+        esac
+    done
+    return 0
+}
+
 # Resolve which instance(s) a command should act on into the TARGETS array,
 # applying the selector and per-command policy. With no selector: a lone VM is
 # implied; multiple VMs require --vm/--all, except read-only `cmd_status` which
@@ -335,6 +396,11 @@ run_project_cmd() {
     local fn="$1"; shift
     load_project_config || return 1
     _parse_selector "$@" || return 1
+    # `ssh` forwards its trailing args to the guest, so -n/--all there are the
+    # remote command's, not ours; every other command rejects a misplaced selector.
+    if [ "$fn" != "cmd_ssh" ]; then
+        _reject_late_selectors "${SEL_REST[@]}" || return 1
+    fi
     _resolve_targets "$fn" || return 1
 
     local t rc=0 multi=0
@@ -349,8 +415,23 @@ run_project_cmd() {
 
 # --- commands --------------------------------------------------------------
 
+# Remove the partial clone recorded in DFLY_UP_PARTIAL (armed by cmd_up around
+# the fragile fresh-clone + key-install window). Fires from the INT/TERM/EXIT
+# trap so a Ctrl-C or a set -e abort mid-clone leaves no half-built VM behind.
+# The shared per-project SSH key lives one level up (PROJECT_VMS_DIR), so it is
+# never touched. Cleared once disarmed, so it is a no-op on a clean exit.
+DFLY_UP_PARTIAL=""
+_cmd_up_abort_cleanup() {
+    [ -n "${DFLY_UP_PARTIAL:-}" ] || return 0
+    echo "aborting: removing partial clone ${DFLY_UP_PARTIAL}" >&2
+    rm -rf "$DFLY_UP_PARTIAL"
+    DFLY_UP_PARTIAL=""
+}
+_cmd_up_disarm() { DFLY_UP_PARTIAL=""; trap - EXIT INT TERM; }
+
 cmd_up() {
     local base FORWARD_HOSTFWD
+    DFLY_UP_PARTIAL=""
     base="$(dfly_base_image_path "$CFG_image_version")"
 
     _load_runtime
@@ -362,10 +443,13 @@ cmd_up() {
 
     # Expand project port forwards once, up front: a malformed forward_ports entry
     # should fail here, not 8× deep in the boot bind-retry loop. FORWARD_HOSTFWD is
-    # consumed by _boot_daemonized on both the initial and post-provision boots.
+    # passed to _boot_with_free_port on both the initial and post-provision boots.
     if ! FORWARD_HOSTFWD="$(_forward_hostfwd_args)"; then
         return 1
     fi
+    # Catch a host-port collision now (with the port named) rather than as a
+    # misleading SSH-bind failure after cloning — see _check_forward_ports_free.
+    _check_forward_ports_free || return 1
 
     # Validate the base/version before touching anything.
     if [ -f "$VM_DISK" ]; then
@@ -407,6 +491,12 @@ cmd_up() {
     local fresh=0
     if [ ! -f "$VM_DISK" ]; then
         fresh=1
+        # Arm cleanup: from here until the key is installed, an interrupt or an
+        # error must not leave a half-built clone that a later `up` would mistake
+        # for a usable one. VM_HOME is this VM's dir only (the shared key is safe).
+        DFLY_UP_PARTIAL="$VM_HOME"
+        trap '_cmd_up_abort_cleanup' EXIT
+        trap '_cmd_up_abort_cleanup; exit 130' INT TERM
         echo "COW-cloning base image -> ${VM_DISK}"
         qemu-img create -f qcow2 -F qcow2 -b "$base" "$VM_DISK" >/dev/null
         qemu-img create -f qcow2 "$VM_SWAP" "$CFG_swap_size" >/dev/null
@@ -422,15 +512,24 @@ cmd_up() {
         _make_keyinstall_iso "$key_iso"
         if ! _boot_keyinstall "$key_iso"; then
             echo "error: key-install boot failed; removing partial clone so 'dfly-vm up' can retry cleanly" >&2
-            rm -f "$key_iso" "$VM_DISK" "$VM_SWAP"
+            if [ "$fresh" -eq 1 ]; then
+                _cmd_up_abort_cleanup      # remove the whole fresh clone dir
+            else
+                rm -f "$key_iso" "$VM_DISK" "$VM_SWAP"
+            fi
+            _cmd_up_disarm
             return 1
         fi
         rm -f "$key_iso"
         KEYED=1
     fi
+    # Past the fragile clone + key-install window: the clone is bootable and
+    # keyed, so stop treating it as disposable (a later interrupt leaves it for
+    # inspection rather than deleting it).
+    _cmd_up_disarm
 
     echo "Booting VM '${VM_LABEL}' (mem=${CFG_memory} cpus=${CFG_cpus})..."
-    if ! _boot_with_free_port; then
+    if ! _boot_with_free_port "$FORWARD_HOSTFWD"; then
         echo "error: VM failed to start (could not bind a free SSH port)" >&2
         return 1
     fi
@@ -462,7 +561,7 @@ cmd_up() {
         PROVISIONED=1
 
         echo "Re-booting VM for use..."
-        if ! _boot_with_free_port; then
+        if ! _boot_with_free_port "$FORWARD_HOSTFWD"; then
             echo "error: VM failed to restart after provisioning" >&2
             return 1
         fi

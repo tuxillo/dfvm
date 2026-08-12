@@ -8,7 +8,9 @@ image_version = "6.4.2"         # base image to clone (built via: dfly-vm build-
 memory        = "8G"
 cpus          = 4
 swap_size     = "4G"
-# ssh_port    = 0               # 0 / unset => auto-allocate a free port
+# ssh_port    = 0               # 0 / unset => auto-allocate a free host port;
+                                # a non-zero value pins that exact port (give each
+                                # VM its own when a project declares several)
 
 # Networking is QEMU usermode (SLIRP): SSH is always forwarded automatically. A
 # guest service port is reachable from the host only if listed here as a
