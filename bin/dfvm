@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# dfly-vm — create and use ephemeral DragonFlyBSD VMs on QEMU/KVM.
+# dfvm — create and use ephemeral DragonFlyBSD VMs on QEMU/KVM.
 #
 # Build a base image once per machine (`build-base`), then COW-clone a fresh,
 # isolated VM per project. See docs/DESIGN.md.
@@ -7,31 +7,31 @@ set -euo pipefail
 
 # Resolve the repo root even when invoked via a ~/.local/bin symlink.
 _self="$(readlink -f "${BASH_SOURCE[0]}")"
-DFLY_VM_ROOT="$(cd "$(dirname "$_self")/.." && pwd)"
-export DFLY_VM_ROOT
+DFVM_ROOT="$(cd "$(dirname "$_self")/.." && pwd)"
+export DFVM_ROOT
 
 # shellcheck source=lib/config.sh
-source "${DFLY_VM_ROOT}/lib/config.sh"
+source "${DFVM_ROOT}/lib/config.sh"
 # shellcheck source=lib/build-base.sh
-source "${DFLY_VM_ROOT}/lib/build-base.sh"
+source "${DFVM_ROOT}/lib/build-base.sh"
 # shellcheck source=lib/lifecycle.sh
-source "${DFLY_VM_ROOT}/lib/lifecycle.sh"
+source "${DFVM_ROOT}/lib/lifecycle.sh"
 
 usage() {
     cat <<'EOF'
-dfly-vm — ephemeral DragonFlyBSD VMs on QEMU/KVM
+dfvm — ephemeral DragonFlyBSD VMs on QEMU/KVM
 
 USAGE:
-  dfly-vm <command> [args]
+  dfvm <command> [args]
 
 ONE-TIME (per machine):
   build-base [--version V]   Fetch release ISO + unattended install -> shared base
-                             (default version from DFLY_VERSION)
+                             (default version from DFVM_VERSION)
   build-base --snapshot      Build from the latest DragonFlyBSD DEV snapshot
                              (rolling base; consume with image_version="snapshot")
                              Add --force to rebuild an existing base image.
 
-PER-PROJECT (run inside a dir containing .dfly-vm.toml):
+PER-PROJECT (run inside a dir containing .dfvm.toml):
   up                         COW-clone the base, boot, run the provision hook
   ssh [cmd...]               Open a shell (or run a command) in the VM
   sync                       rsync the project dir into the VM (sync_path)
@@ -45,18 +45,18 @@ PER-PROJECT (run inside a dir containing .dfly-vm.toml):
     -n, --vm NAME            Act on the named VM (required when >1 is declared)
     --all                    Act on every declared VM (not valid for ssh)
                              Selector flags come first, e.g.:
-                               dfly-vm up --vm web
-                               dfly-vm ssh -n db 'uname -a'
-                               dfly-vm down --all
+                               dfvm up --vm web
+                               dfvm ssh -n db 'uname -a'
+                               dfvm down --all
 
 GLOBAL:
   list                       List cached base images and per-project VMs
   help                       Show this help
 
 ENVIRONMENT OVERRIDES:
-  DFLY_VERSION, DFLY_MEMORY, DFLY_CPUS, DFLY_DISK_SIZE, DFLY_SWAP_SIZE,
-  DFLY_DATA_DIR (cache location; default ~/.local/share/dfly-vm),
-  DFLY_DOWNLOAD_URL (pin a release ISO URL), DFLY_SNAPSHOT_BASE_URL (snapshot dir)
+  DFVM_VERSION, DFVM_MEMORY, DFVM_CPUS, DFVM_DISK_SIZE, DFVM_SWAP_SIZE,
+  DFVM_DATA_DIR (cache location; default ~/.local/share/dfvm),
+  DFVM_DOWNLOAD_URL (pin a release ISO URL), DFVM_SNAPSHOT_BASE_URL (snapshot dir)
 
 See docs/DESIGN.md for the full architecture.
 EOF
@@ -65,6 +65,13 @@ EOF
 main() {
     local cmd="${1:-help}"
     [ "$#" -gt 0 ] && shift || true
+
+    # One-time move of pre-rename state (~/.local/share/dfly-vm -> .../dfvm).
+    # Every command except help touches the cache, so migrate first.
+    case "$cmd" in
+        help|-h|--help) : ;;
+        *)              _migrate_data_dir || exit 1 ;;
+    esac
 
     case "$cmd" in
         build-base)           cmd_build_base "$@" ;;

@@ -4,7 +4,7 @@
 # Runs ONCE on a fresh per-project clone, auto-executed via PFI (the base image
 # is left "armed" by phase2-update.sh). It installs the project's SSH public key
 # (carried on the attached CD as ssh_key.pub) into root's authorized_keys, then
-# disarms PFI and powers off so dfly-vm can boot the clone normally and reach it
+# disarms PFI and powers off so dfvm can boot the clone normally and reach it
 # over key-based SSH to run the project's provision hook.
 #
 # This is the distilled key-injection half of go-synth's phase3 provision script;
@@ -28,14 +28,14 @@ export PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/games:/usr/local/sbin:/usr/local/
 SSH_KEY_FILE=""
 for cd in cd0 cd1 cd2; do
     if [ -e "/dev/${cd}" ]; then
-        mkdir -p /tmp/dfly-vm-cd
-        if mount_cd9660 "/dev/${cd}" /tmp/dfly-vm-cd 2>/dev/null; then
-            if [ -f /tmp/dfly-vm-cd/ssh_key.pub ]; then
-                SSH_KEY_FILE="/tmp/dfly-vm-cd/ssh_key.pub"
+        mkdir -p /tmp/dfvm-cd
+        if mount_cd9660 "/dev/${cd}" /tmp/dfvm-cd 2>/dev/null; then
+            if [ -f /tmp/dfvm-cd/ssh_key.pub ]; then
+                SSH_KEY_FILE="/tmp/dfvm-cd/ssh_key.pub"
                 echo "  Found SSH key on ${cd}"
                 break
             fi
-            umount /tmp/dfly-vm-cd 2>/dev/null || true
+            umount /tmp/dfvm-cd 2>/dev/null || true
         fi
     fi
 done
@@ -46,7 +46,7 @@ if [ -n "${SSH_KEY_FILE}" ] && [ -f "${SSH_KEY_FILE}" ]; then
     cat "${SSH_KEY_FILE}" >> /root/.ssh/authorized_keys
     chmod 700 /root/.ssh
     chmod 600 /root/.ssh/authorized_keys
-    umount /tmp/dfly-vm-cd 2>/dev/null || true
+    umount /tmp/dfvm-cd 2>/dev/null || true
     echo "  SSH key installed"
 else
     echo "  WARNING: no ssh_key.pub found on any CD; key auth will not work" >&2

@@ -7,7 +7,7 @@
 # selects the serial console on the installer boot.
 #
 # Rewired off go-synth's config.sh: the disk / installer-ISO / resources are read
-# from the environment so build-base.sh can point them at dfly-vm's cache layout.
+# from the environment so build-base.sh can point them at dfvm's cache layout.
 # Only phases 1 and 2 exist here (the base image is install + generic packages;
 # go-synth's phase 3 became the per-project provision hook).
 #

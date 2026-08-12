@@ -2,7 +2,7 @@
 # Fetch + decompress a DragonFlyBSD installer ISO (host-side).
 #
 # Ported from go-synth fetch-dfly-image.sh, rewired to be argument-driven so it
-# writes into dfly-vm's shared cache layout instead of go-synth's $VM_DIR.
+# writes into dfvm's shared cache layout instead of go-synth's $VM_DIR.
 #
 # Usage:
 #   fetch-dfly-image.sh <iso-path> <download-url> [sha256-url]

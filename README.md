@@ -1,18 +1,18 @@
-# dfly-vm
+# dfvm
 
 Reusable, dependency-light tooling for creating and using **DragonFlyBSD VMs** on
 QEMU/KVM — built once per machine, then consumed by any number of projects.
 
-It is a single shell CLI (`dfly-vm`) plus a small library. No daemon, no
+It is a single shell CLI (`dfvm`) plus a small library. No daemon, no
 Terraform, no Vagrant: just `bash`, `qemu-system-x86_64`, and `genisoimage`.
 
 ## Model
 
 ```
-        dfly-vm build-base            (run ONCE per machine, ~10-15 min)
+        dfvm build-base            (run ONCE per machine, ~10-15 min)
                  |
                  v
-   shared base image in ~/.local/share/dfly-vm/images/dfly-<ver>-base.qcow2
+   shared base image in ~/.local/share/dfvm/images/dfly-<ver>-base.qcow2
                  |  COW clone (seconds)
         +--------+--------+----------------+
         v                 v                v
@@ -25,47 +25,47 @@ Terraform, no Vagrant: just `bash`, `qemu-system-x86_64`, and `genisoimage`.
   adapted from [golang/build](https://github.com/golang/build/tree/master/env/dragonfly-amd64)).
 - **Per-project VMs** are copy-on-write clones of that base. Spinning one up is a
   `qemu-img create -b base.qcow2 ...` away — seconds, not minutes.
-- Each consuming project carries **only** a `.dfly-vm.toml` config and a
-  `.dfly-vm/provision.sh` hook. None of the VM machinery lives in the project.
+- Each consuming project carries **only** a `.dfvm.toml` config and a
+  `.dfvm/provision.sh` hook. None of the VM machinery lives in the project.
 
 ## Quick start (consuming project)
 
 One time per machine:
 
 ```sh
-dfly-vm build-base            # fetch release ISO + unattended install -> base image
-dfly-vm build-base --snapshot # ...or build from the latest DEV snapshot instead
+dfvm build-base            # fetch release ISO + unattended install -> base image
+dfvm build-base --snapshot # ...or build from the latest DEV snapshot instead
 ```
 
-In any project that has a `.dfly-vm.toml` (see `examples/`):
+In any project that has a `.dfvm.toml` (see `examples/`):
 
 ```sh
-dfly-vm up                    # COW-clone base, boot, run ./.dfly-vm/provision.sh
-dfly-vm sync                  # rsync project into the VM
-dfly-vm test phase4           # run a named test from [tests] in the config
-dfly-vm ssh                   # interactive shell (or: dfly-vm ssh 'uname -a')
-dfly-vm restore               # reset this project's VM to freshly-provisioned
-dfly-vm down                  # stop the VM
-dfly-vm destroy               # delete this project's VM clone (base untouched)
+dfvm up                    # COW-clone base, boot, run ./.dfvm/provision.sh
+dfvm sync                  # rsync project into the VM
+dfvm test phase4           # run a named test from [tests] in the config
+dfvm ssh                   # interactive shell (or: dfvm ssh 'uname -a')
+dfvm restore               # reset this project's VM to freshly-provisioned
+dfvm down                  # stop the VM
+dfvm destroy               # delete this project's VM clone (base untouched)
 ```
 
 ## Base images & versions
 
 Base images are keyed by version and live side by side under
-`~/.local/share/dfly-vm/images/dfly-<version>-base.qcow2`. You can build and keep
+`~/.local/share/dfvm/images/dfly-<version>-base.qcow2`. You can build and keep
 as many as you like:
 
 ```sh
-dfly-vm build-base                  # default release -> dfly-6.4.2-base.qcow2
-dfly-vm build-base --version 6.6.0  # another release -> dfly-6.6.0-base.qcow2
-dfly-vm build-base --snapshot       # latest DEV build -> dfly-snapshot-base.qcow2
-dfly-vm list                        # show every base image + project VM
+dfvm build-base                  # default release -> dfly-6.4.2-base.qcow2
+dfvm build-base --version 6.6.0  # another release -> dfly-6.6.0-base.qcow2
+dfvm build-base --snapshot       # latest DEV build -> dfly-snapshot-base.qcow2
+dfvm list                        # show every base image + project VM
 ```
 
-The **default** version is `6.4.2` (override globally with `DFLY_VERSION`). Plain
+The **default** version is `6.4.2` (override globally with `DFVM_VERSION`). Plain
 `build-base` builds it, and a project with no `image_version` consumes it.
 
-Each project selects its base with `image_version` in `.dfly-vm.toml`
+Each project selects its base with `image_version` in `.dfvm.toml`
 (`"6.4.2"`, `"6.6.0"`, `"snapshot"`, …). A VM is a copy-on-write clone of the
 chosen base, so different projects can run on different bases at the same time.
 `--snapshot` is a *rolling* alias: rebuilding it advances to the newest DEV build
@@ -82,8 +82,8 @@ A consuming repo carries two files (templates in `examples/`):
 
 | File | Purpose |
 |------|---------|
-| `.dfly-vm.toml`        | base `image_version`, resources, ssh/sync settings, `forward_ports`, optional `[vms.*]` tables, named test commands |
-| `.dfly-vm/provision.sh`| one-time per-clone setup run over SSH as root (the old "phase 3") |
+| `.dfvm.toml`        | base `image_version`, resources, ssh/sync settings, `forward_ports`, optional `[vms.*]` tables, named test commands |
+| `.dfvm/provision.sh`| one-time per-clone setup run over SSH as root (the old "phase 3") |
 
 ## Multiple VMs per project
 
@@ -108,17 +108,17 @@ forward_ports = ["5432:5432"]
 Once more than one VM is declared, per-project commands take a selector:
 
 ```sh
-dfly-vm up --vm web         # or: -n web
-dfly-vm ssh -n db 'uname -a'
-dfly-vm status              # no selector => shows every VM
-dfly-vm down --all          # act on all (not valid for ssh)
-dfly-vm destroy -n web
+dfvm up --vm web         # or: -n web
+dfvm ssh -n db 'uname -a'
+dfvm status              # no selector => shows every VM
+dfvm down --all          # act on all (not valid for ssh)
+dfvm destroy -n web
 ```
 
 Selector flags come first, before any command-specific flags or `ssh`/`test`
 arguments. SSH ports are auto-allocated so VMs never collide there, but give each
 VM its **own** `forward_ports` host ports — two VMs can't bind the same host port
-simultaneously. Clones live under `~/.local/share/dfly-vm/vms/<project>/<vm>/`
+simultaneously. Clones live under `~/.local/share/dfvm/vms/<project>/<vm>/`
 and share one per-project SSH key. (Projects created before multi-VM support are
 migrated into a `default/` instance automatically on first use.)
 
@@ -127,9 +127,22 @@ See [`docs/DESIGN.md`](docs/DESIGN.md) for the full architecture and rationale.
 ## Install
 
 ```sh
-make install      # symlinks bin/dfly-vm into ~/.local/bin
+make install      # symlinks bin/dfvm into ~/.local/bin
 make uninstall
 ```
+
+## Migrating from `dfly-vm`
+
+This tool was previously named `dfly-vm`. The rename is handled automatically:
+
+- **State** under `~/.local/share/dfly-vm` is moved to `~/.local/share/dfvm` on
+  first run, with each clone's copy-on-write backing chain repointed to the new
+  location (do a `dfvm down` first if a VM is still running).
+- **Config** is read from `.dfvm.toml`, but a legacy `.dfly-vm.toml` (and a
+  `.dfly-vm/provision.sh` hook) is still accepted, so projects can rename at
+  their own pace.
+- **Environment** overrides may still use the old `DFLY_*` names; the `DFVM_*`
+  equivalents take precedence.
 
 ## Status
 

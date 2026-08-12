@@ -1,10 +1,10 @@
-# .dfly-vm.toml — drop this at the root of a project that wants a DragonFlyBSD VM.
+# .dfvm.toml — drop this at the root of a project that wants a DragonFlyBSD VM.
 # Everything here is optional except what your tests need; sensible defaults apply.
 
 # name = "my-project"          # VM identity; defaults to the project dir name
-image_version = "6.4.2"         # base image to clone (built via: dfly-vm build-base)
+image_version = "6.4.2"         # base image to clone (built via: dfvm build-base)
                                 # use "snapshot" for the latest DEV build
-                                # (built via: dfly-vm build-base --snapshot)
+                                # (built via: dfvm build-base --snapshot)
 memory        = "8G"
 cpus          = 4
 swap_size     = "4G"
@@ -18,14 +18,14 @@ swap_size     = "4G"
 # concurrent VMs don't collide.
 # forward_ports = ["8080:80", "5432:5432"]   # host:8080 -> guest:80, host:5432 -> guest:5432
 
-sync_path = "/root/my-project"  # where `dfly-vm sync` rsyncs the project
-provision = ".dfly-vm/provision.sh"
+sync_path = "/root/my-project"  # where `dfvm sync` rsyncs the project
+provision = ".dfvm/provision.sh"
 
-# Extra rsync excludes (comma-separated). `.git` and `.dfly-vm` are always
+# Extra rsync excludes (comma-separated). `.git` and `.dfvm` are always
 # excluded; add build artifacts / large local-only paths here.
 # exclude = "bin,dist,*.db,node_modules"
 
-# Named commands runnable via `dfly-vm test <name>`. They run in sync_path on the VM.
+# Named commands runnable via `dfvm test <name>`. They run in sync_path on the VM.
 [tests]
 unit  = "go test -v -short ./..."
 all   = "go test -v ./..."
@@ -35,8 +35,8 @@ all   = "go test -v ./..."
 # ---------------------------------------------------------------------------
 # MULTIPLE VMs (optional). Declare a [vms.NAME] table per VM. Each one is an
 # independent COW clone and inherits everything above; list only what differs.
-# Commands then need a selector: `dfly-vm up --vm web`, `dfly-vm ssh -n db`,
-# `dfly-vm status` (all), `dfly-vm down --all`. With no [vms.*] table the project
+# Commands then need a selector: `dfvm up --vm web`, `dfvm ssh -n db`,
+# `dfvm status` (all), `dfvm down --all`. With no [vms.*] table the project
 # is a single VM named "default" and no selector is needed.
 #
 # Give each VM its OWN forward_ports host ports — two VMs can't bind the same

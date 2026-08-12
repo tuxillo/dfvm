@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
-# dfly-vm — base image builder (Layer 1).
+# dfvm — base image builder (Layer 1).
 #
-# Produces the shared golden image dfly_base_image_path() by running the
+# Produces the shared golden image dfvm_base_image_path() by running the
 # unattended PFI installer: fetch ISO -> phase 1 (OS install) -> phase 2
 # (generic base packages). NO project-specific provisioning here (that is the
 # per-project provision.sh hook, run at `up`).
 #
 # Orchestration adapted from go-synth auto-install.sh (phases 1+2 ONLY). The
 # per-phase QEMU/PFI machinery lives in lib/installer/ (ported verbatim from the
-# proven go-synth scripts, rewired to dfly-vm's cache layout).
+# proven go-synth scripts, rewired to dfvm's cache layout).
 
 # Directory holding the ported installer scripts.
-_installer_dir() { echo "${DFLY_VM_ROOT}/lib/installer"; }
+_installer_dir() { echo "${DFVM_ROOT}/lib/installer"; }
 
 # Fail early with a clear message if a required host tool is missing.
 _build_base_check_deps() {
@@ -34,7 +34,7 @@ _build_base_check_deps() {
 }
 
 cmd_build_base() {
-    local version="$DFLY_VERSION" force=0 snapshot=0
+    local version="$DFVM_VERSION" force=0 snapshot=0
     while [ "$#" -gt 0 ]; do
         case "$1" in
             --version)  version="$2"; shift 2 ;;
@@ -55,29 +55,29 @@ cmd_build_base() {
         version="snapshot"
         echo "Resolving latest DragonFlyBSD snapshot..."
         local fn
-        if ! fn="$(dfly_snapshot_latest_filename)"; then
+        if ! fn="$(dfvm_snapshot_latest_filename)"; then
             echo "error: could not resolve a snapshot ISO from:" >&2
-            echo "       ${DFLY_SNAPSHOT_BASE_URL}/" >&2
+            echo "       ${DFVM_SNAPSHOT_BASE_URL}/" >&2
             return 1
         fi
         buildid="${fn#DragonFly-x86_64-}"; buildid="${buildid%.iso.bz2}"
-        url="${DFLY_SNAPSHOT_BASE_URL}/${fn}"
+        url="${DFVM_SNAPSHOT_BASE_URL}/${fn}"
         sha_url="${url}.sha256"
-        iso="${DFLY_CACHE_DIR}/dfly-snapshot-${buildid}.iso"
+        iso="${DFVM_CACHE_DIR}/dfly-snapshot-${buildid}.iso"
     else
-        iso="$(dfly_iso_path "$version")"
-        url="$(dfly_download_url "$version")"
+        iso="$(dfvm_iso_path "$version")"
+        url="$(dfvm_download_url "$version")"
     fi
-    base="$(dfly_base_image_path "$version")"
+    base="$(dfvm_base_image_path "$version")"
     installer="$(_installer_dir)"
 
     echo "========================================"
-    echo "dfly-vm: building base image for DragonFlyBSD ${version}"
+    echo "dfvm: building base image for DragonFlyBSD ${version}"
     echo "========================================"
     [ "$snapshot" -eq 1 ] && echo "  snapshot      : ${buildid}"
     echo "  installer ISO : ${iso}"
     echo "  base image    : ${base}"
-    echo "  resources     : mem=${DFLY_MEMORY} cpus=${DFLY_CPUS} disk=${DFLY_DISK_SIZE}"
+    echo "  resources     : mem=${DFVM_MEMORY} cpus=${DFVM_CPUS} disk=${DFVM_DISK_SIZE}"
     echo
 
     _build_base_check_deps || return 1
@@ -91,8 +91,8 @@ cmd_build_base() {
         # Refuse to pull the base out from under existing clones: their qcow2
         # overlays reference it by absolute path and would not open afterwards.
         local deps=() rt depbase
-        if [ -d "$DFLY_VMS_DIR" ]; then
-            for rt in "$DFLY_VMS_DIR"/*/runtime.env; do
+        if [ -d "$DFVM_VMS_DIR" ]; then
+            for rt in "$DFVM_VMS_DIR"/*/runtime.env; do
                 [ -f "$rt" ] || continue
                 # shellcheck disable=SC1090
                 depbase="$(. "$rt"; echo "${BASE_IMAGE:-}")"
@@ -102,18 +102,18 @@ cmd_build_base() {
         if [ "${#deps[@]}" -gt 0 ]; then
             echo "error: cannot rebuild ${base} — these project clones depend on it:" >&2
             printf '         %s\n' "${deps[@]}" >&2
-            echo "       run 'dfly-vm destroy' in each of those projects first." >&2
+            echo "       run 'dfvm destroy' in each of those projects first." >&2
             return 1
         fi
         echo "warning: --force given; removing existing base image ${base}"
         rm -f "$base"
     fi
 
-    mkdir -p "$DFLY_CACHE_DIR" "$DFLY_IMAGES_DIR"
+    mkdir -p "$DFVM_CACHE_DIR" "$DFVM_IMAGES_DIR"
 
     # Working area for the in-progress disk + phase ISOs. Promoted to $base only
     # on full success; cleaned up otherwise.
-    local build_dir="${DFLY_IMAGES_DIR}/.build-${version}.$$"
+    local build_dir="${DFVM_IMAGES_DIR}/.build-${version}.$$"
     local work_disk="${build_dir}/disk.qcow2"
     local phase1_iso="${build_dir}/phase1.iso"
     local phase2_iso="${build_dir}/phase2.iso"
@@ -133,9 +133,9 @@ cmd_build_base() {
     # run-phase.sh reads the disk / installer ISO / resources from the env.
     export VM_DISK="$work_disk"
     export VM_IMAGE="$iso"
-    export VM_MEMORY="$DFLY_MEMORY"
-    export VM_CPUS="$DFLY_CPUS"
-    export VM_DISK_SIZE="$DFLY_DISK_SIZE"
+    export VM_MEMORY="$DFVM_MEMORY"
+    export VM_CPUS="$DFVM_CPUS"
+    export VM_DISK_SIZE="$DFVM_DISK_SIZE"
 
     # --- Phase 1: OS installation -------------------------------------------
     echo
@@ -168,7 +168,7 @@ cmd_build_base() {
     # Record which snapshot the rolling base was built from (the alias name alone
     # can't tell you). First non-comment line is the build id, for easy parsing.
     if [ "$snapshot" -eq 1 ]; then
-        cat > "${DFLY_IMAGES_DIR}/dfly-snapshot.buildid" <<EOF
+        cat > "${DFVM_IMAGES_DIR}/dfly-snapshot.buildid" <<EOF
 # resolved snapshot backing $(basename "$base")
 ${buildid}
 ${url}
@@ -182,5 +182,5 @@ EOF
     echo "  ${base}"
     echo "  Size: $(du -h "$base" | cut -f1)"
     echo
-    echo "Next: in a project with a .dfly-vm.toml, run 'dfly-vm up'."
+    echo "Next: in a project with a .dfvm.toml, run 'dfvm up'."
 }

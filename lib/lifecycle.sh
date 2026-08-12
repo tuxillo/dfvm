@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# dfly-vm — per-project ephemeral VM lifecycle (Layer 2).
+# dfvm — per-project ephemeral VM lifecycle (Layer 2).
 #
 # Each command runs inside a project dir; load_project_config() has already set
 # CFG_* and the per-VM paths (VM_HOME, VM_DISK, VM_SWAP, VM_SSH_KEY,
@@ -182,7 +182,7 @@ _boot_with_free_port() {
         fi
         rm -f "$VM_PID_FILE"
         echo "error: could not bind pinned ssh_port ${CFG_ssh_port} — is it already in use?" >&2
-        echo "       clear ssh_port in .dfly-vm.toml to auto-allocate, or pick a free port." >&2
+        echo "       clear ssh_port in .dfvm.toml to auto-allocate, or pick a free port." >&2
         return 1
     fi
 
@@ -230,7 +230,7 @@ _wait_for_ssh() {
     local port="$1" i
     for i in $(seq 1 60); do
         # shellcheck disable=SC2046
-        if ssh $(dfly_ssh_opts_batch "$port") -o ConnectTimeout=1 \
+        if ssh $(dfvm_ssh_opts_batch "$port") -o ConnectTimeout=1 \
             root@localhost "echo connected" >/dev/null 2>&1; then
             return 0
         fi
@@ -258,7 +258,7 @@ _stop_vm() {
 
     if [ "$force" != "1" ]; then
         # Graceful guest shutdown flushes the filesystem before powering off.
-        # BatchMode (dfly_ssh_opts_batch) makes this fail fast if SSH is
+        # BatchMode (dfvm_ssh_opts_batch) makes this fail fast if SSH is
         # unreachable instead of blocking on a password prompt.
         local port=""
         if [ -f "$VM_RUNTIME_ENV" ]; then
@@ -267,7 +267,7 @@ _stop_vm() {
         fi
         if [ -n "$port" ]; then
             # shellcheck disable=SC2046
-            ssh $(dfly_ssh_opts_batch "$port") root@localhost 'sync; poweroff' >/dev/null 2>&1 || true
+            ssh $(dfvm_ssh_opts_batch "$port") root@localhost 'sync; poweroff' >/dev/null 2>&1 || true
         fi
         local _
         for _ in $(seq 1 20); do
@@ -298,8 +298,8 @@ _make_keyinstall_iso() {
     data_dir="${VM_HOME}/keyinstall-data"
     mkdir -p "$data_dir"
     cp "${VM_SSH_KEY}.pub" "${data_dir}/ssh_key.pub"
-    "${DFLY_VM_ROOT}/lib/installer/make-phase-iso.sh" \
-        "${DFLY_VM_ROOT}/lib/installer/keyinstall.sh" "$out" "$data_dir" >/dev/null
+    "${DFVM_ROOT}/lib/installer/make-phase-iso.sh" \
+        "${DFVM_ROOT}/lib/installer/keyinstall.sh" "$out" "$data_dir" >/dev/null
     rm -rf "$data_dir"
 }
 
@@ -307,7 +307,7 @@ _make_keyinstall_iso() {
 
 # Consume LEADING VM-selector flags (-n/--vm NAME, --all) from a command's
 # args, leaving the rest (command-specific flags, ssh/test passthrough) intact.
-# Only leading flags are taken, so `dfly-vm ssh -n web uname -n` forwards the
+# Only leading flags are taken, so `dfvm ssh -n web uname -n` forwards the
 # trailing `-n` to the guest. Sets SELECTED_VM, ALL_VMS, and the SEL_REST array.
 declare -ga SEL_REST
 _parse_selector() {
@@ -328,16 +328,16 @@ _parse_selector() {
 }
 
 # Reject a selector flag that appears AFTER the leading position (i.e. left in
-# SEL_REST), so `dfly-vm down --force --all` fails loudly instead of silently
+# SEL_REST), so `dfvm down --force --all` fails loudly instead of silently
 # ignoring the misplaced `--all`. Not applied to `ssh`, whose trailing args are a
-# remote command where -n/--all are legitimate (e.g. `dfly-vm ssh uname -n`).
+# remote command where -n/--all are legitimate (e.g. `dfvm ssh uname -n`).
 _reject_late_selectors() {
     local a
     for a in "$@"; do
         case "$a" in
             -n|--vm|--all)
                 echo "error: selector flag '${a}' must come before the command's arguments." >&2
-                echo "       put it first, e.g. 'dfly-vm up --vm web' (not 'up ... --vm web')." >&2
+                echo "       put it first, e.g. 'dfvm up --vm web' (not 'up ... --vm web')." >&2
                 return 1 ;;
         esac
     done
@@ -415,24 +415,24 @@ run_project_cmd() {
 
 # --- commands --------------------------------------------------------------
 
-# Remove the partial clone recorded in DFLY_UP_PARTIAL (armed by cmd_up around
+# Remove the partial clone recorded in DFVM_UP_PARTIAL (armed by cmd_up around
 # the fragile fresh-clone + key-install window). Fires from the INT/TERM/EXIT
 # trap so a Ctrl-C or a set -e abort mid-clone leaves no half-built VM behind.
 # The shared per-project SSH key lives one level up (PROJECT_VMS_DIR), so it is
 # never touched. Cleared once disarmed, so it is a no-op on a clean exit.
-DFLY_UP_PARTIAL=""
+DFVM_UP_PARTIAL=""
 _cmd_up_abort_cleanup() {
-    [ -n "${DFLY_UP_PARTIAL:-}" ] || return 0
-    echo "aborting: removing partial clone ${DFLY_UP_PARTIAL}" >&2
-    rm -rf "$DFLY_UP_PARTIAL"
-    DFLY_UP_PARTIAL=""
+    [ -n "${DFVM_UP_PARTIAL:-}" ] || return 0
+    echo "aborting: removing partial clone ${DFVM_UP_PARTIAL}" >&2
+    rm -rf "$DFVM_UP_PARTIAL"
+    DFVM_UP_PARTIAL=""
 }
-_cmd_up_disarm() { DFLY_UP_PARTIAL=""; trap - EXIT INT TERM; }
+_cmd_up_disarm() { DFVM_UP_PARTIAL=""; trap - EXIT INT TERM; }
 
 cmd_up() {
     local base FORWARD_HOSTFWD
-    DFLY_UP_PARTIAL=""
-    base="$(dfly_base_image_path "$CFG_image_version")"
+    DFVM_UP_PARTIAL=""
+    base="$(dfvm_base_image_path "$CFG_image_version")"
 
     _load_runtime
 
@@ -457,21 +457,21 @@ cmd_up() {
         # was built from must still exist (its overlay references it absolutely).
         if [ -n "${IMAGE_VERSION:-}" ] && [ "${IMAGE_VERSION}" != "$CFG_image_version" ]; then
             echo "error: clone '${VM_LABEL}' was built from image_version ${IMAGE_VERSION}," >&2
-            echo "       but .dfly-vm.toml now requests ${CFG_image_version}." >&2
-            echo "       run 'dfly-vm destroy' to rebuild this project from ${CFG_image_version}." >&2
+            echo "       but .dfvm.toml now requests ${CFG_image_version}." >&2
+            echo "       run 'dfvm destroy' to rebuild this project from ${CFG_image_version}." >&2
             return 1
         fi
         local clone_base="${BASE_IMAGE:-$base}"
         if [ ! -f "$clone_base" ]; then
             echo "error: the base image this clone was built from is gone:" >&2
             echo "       ${clone_base}" >&2
-            echo "       this clone is unusable without it — run 'dfly-vm destroy', then" >&2
-            echo "       'dfly-vm build-base --version ${CFG_image_version}'." >&2
+            echo "       this clone is unusable without it — run 'dfvm destroy', then" >&2
+            echo "       'dfvm build-base --version ${CFG_image_version}'." >&2
             return 1
         fi
     elif [ ! -f "$base" ]; then
         echo "error: base image not found: ${base}" >&2
-        echo "run: dfly-vm build-base --version ${CFG_image_version}" >&2
+        echo "run: dfvm build-base --version ${CFG_image_version}" >&2
         return 1
     fi
 
@@ -485,7 +485,7 @@ cmd_up() {
 
     if [ ! -f "$VM_SSH_KEY" ]; then
         echo "Generating per-project SSH key..."
-        ssh-keygen -t ed25519 -f "$VM_SSH_KEY" -N '' -C "dfly-vm-${PROJECT_NAME}" >/dev/null
+        ssh-keygen -t ed25519 -f "$VM_SSH_KEY" -N '' -C "dfvm-${PROJECT_NAME}" >/dev/null
     fi
 
     local fresh=0
@@ -494,7 +494,7 @@ cmd_up() {
         # Arm cleanup: from here until the key is installed, an interrupt or an
         # error must not leave a half-built clone that a later `up` would mistake
         # for a usable one. VM_HOME is this VM's dir only (the shared key is safe).
-        DFLY_UP_PARTIAL="$VM_HOME"
+        DFVM_UP_PARTIAL="$VM_HOME"
         trap '_cmd_up_abort_cleanup' EXIT
         trap '_cmd_up_abort_cleanup; exit 130' INT TERM
         echo "COW-cloning base image -> ${VM_DISK}"
@@ -511,7 +511,7 @@ cmd_up() {
         local key_iso="${VM_HOME}/keyinstall.iso"
         _make_keyinstall_iso "$key_iso"
         if ! _boot_keyinstall "$key_iso"; then
-            echo "error: key-install boot failed; removing partial clone so 'dfly-vm up' can retry cleanly" >&2
+            echo "error: key-install boot failed; removing partial clone so 'dfvm up' can retry cleanly" >&2
             if [ "$fresh" -eq 1 ]; then
                 _cmd_up_abort_cleanup      # remove the whole fresh clone dir
             else
@@ -547,7 +547,7 @@ cmd_up() {
         if [ -f "$hook" ]; then
             echo "Running provision hook: ${CFG_provision}"
             # shellcheck disable=SC2046
-            if ! ssh $(dfly_ssh_opts_batch "$port") root@localhost '/usr/local/bin/bash -s' < "$hook"; then
+            if ! ssh $(dfvm_ssh_opts_batch "$port") root@localhost '/usr/local/bin/bash -s' < "$hook"; then
                 echo "error: provision hook failed" >&2
                 return 1
             fi
@@ -572,35 +572,35 @@ cmd_up() {
         fi
     fi
 
-    echo "✓ VM '${VM_LABEL}' is up (ssh port ${port}). Try: dfly-vm ssh 'uname -a'"
+    echo "✓ VM '${VM_LABEL}' is up (ssh port ${port}). Try: dfvm ssh 'uname -a'"
 }
 
 cmd_ssh() {
     _load_runtime
     if [ -z "${SSH_PORT:-}" ] || ! _is_running; then
-        echo "error: VM '${VM_LABEL}' is not running. Run: dfly-vm up" >&2
+        echo "error: VM '${VM_LABEL}' is not running. Run: dfvm up" >&2
         return 1
     fi
     # shellcheck disable=SC2046
-    exec ssh $(dfly_ssh_opts "$SSH_PORT") root@localhost "$@"
+    exec ssh $(dfvm_ssh_opts "$SSH_PORT") root@localhost "$@"
 }
 
 cmd_sync() {
     _load_runtime
     if [ -z "${SSH_PORT:-}" ] || ! _is_running; then
-        echo "error: VM '${VM_LABEL}' is not running. Run: dfly-vm up" >&2
+        echo "error: VM '${VM_LABEL}' is not running. Run: dfvm up" >&2
         return 1
     fi
     if [ -z "${CFG_sync_path:-}" ]; then
-        echo "error: sync_path not set in .dfly-vm.toml" >&2
+        echo "error: sync_path not set in .dfvm.toml" >&2
         return 1
     fi
     # shellcheck disable=SC2046
-    ssh $(dfly_ssh_opts_batch "$SSH_PORT") root@localhost "mkdir -p '${CFG_sync_path}'"
+    ssh $(dfvm_ssh_opts_batch "$SSH_PORT") root@localhost "mkdir -p '${CFG_sync_path}'"
 
     # Always exclude VCS/tooling dirs; append any comma-separated patterns from
     # the project's `exclude = "..."` config key.
-    local -a excludes=(--exclude='.git' --exclude='.dfly-vm')
+    local -a excludes=(--exclude='.git' --exclude='.dfvm' --exclude='.dfly-vm')
     if [ -n "${CFG_exclude:-}" ]; then
         local IFS=',' e
         for e in $CFG_exclude; do
@@ -614,7 +614,7 @@ cmd_sync() {
     # shellcheck disable=SC2046
     rsync -az --delete \
         "${excludes[@]}" \
-        -e "ssh $(dfly_ssh_opts_batch "$SSH_PORT")" \
+        -e "ssh $(dfvm_ssh_opts_batch "$SSH_PORT")" \
         "${PROJECT_DIR}/" "root@localhost:${CFG_sync_path}/"
     echo "✓ synced"
 }
@@ -622,40 +622,40 @@ cmd_sync() {
 cmd_test() {
     local name="${1:-}"
     if [ -z "$name" ]; then
-        echo "available tests (from [tests] in .dfly-vm.toml):"
-        for k in "${!DFLY_TESTS[@]}"; do printf "  %-16s %s\n" "$k" "${DFLY_TESTS[$k]}"; done
+        echo "available tests (from [tests] in .dfvm.toml):"
+        for k in "${!DFVM_TESTS[@]}"; do printf "  %-16s %s\n" "$k" "${DFVM_TESTS[$k]}"; done
         return 0
     fi
-    if [ -z "${DFLY_TESTS[$name]+x}" ]; then
+    if [ -z "${DFVM_TESTS[$name]+x}" ]; then
         echo "error: no test named '$name' in [tests]" >&2
         return 1
     fi
     if [ -z "${CFG_sync_path:-}" ]; then
-        echo "error: sync_path not set in .dfly-vm.toml (needed to run tests)" >&2
+        echo "error: sync_path not set in .dfvm.toml (needed to run tests)" >&2
         return 1
     fi
     cmd_sync || return 1
     _load_runtime
-    echo "Running test '${name}': ${DFLY_TESTS[$name]}"
+    echo "Running test '${name}': ${DFVM_TESTS[$name]}"
     # The base image's default root shell is csh; run the (POSIX/bash) test
     # command under bash, fed via stdin to avoid remote-shell quoting pitfalls.
     # shellcheck disable=SC2046
-    { printf 'cd %q || exit 1\n' "$CFG_sync_path"; printf '%s\n' "${DFLY_TESTS[$name]}"; } \
-        | ssh $(dfly_ssh_opts_batch "$SSH_PORT") root@localhost '/usr/local/bin/bash -s'
+    { printf 'cd %q || exit 1\n' "$CFG_sync_path"; printf '%s\n' "${DFVM_TESTS[$name]}"; } \
+        | ssh $(dfvm_ssh_opts_batch "$SSH_PORT") root@localhost '/usr/local/bin/bash -s'
 }
 
 cmd_status() {
     _load_runtime
     if _is_running; then
         echo "VM '${VM_LABEL}': RUNNING (pid $(cat "$VM_PID_FILE"), ssh port ${SSH_PORT:-?})"
-        echo "  ssh: dfly-vm ssh"
+        echo "  ssh: dfvm ssh"
     else
         echo "VM '${VM_LABEL}': stopped"
     fi
     if [ -f "$VM_DISK" ]; then
         echo "  disk: ${VM_DISK} (provisioned=${PROVISIONED:-0})"
     else
-        echo "  disk: none (run: dfly-vm up)"
+        echo "  disk: none (run: dfvm up)"
     fi
 }
 
@@ -664,13 +664,13 @@ cmd_restore() {
     snap="$(_provisioned_image)"
     if [ ! -f "$snap" ]; then
         echo "error: no provisioned snapshot for '${VM_LABEL}': ${snap}" >&2
-        echo "       run 'dfly-vm up' first (it snapshots after provisioning)." >&2
+        echo "       run 'dfvm up' first (it snapshots after provisioning)." >&2
         return 1
     fi
     _load_runtime
     if [ -n "${BASE_IMAGE:-}" ] && [ ! -f "$BASE_IMAGE" ]; then
         echo "error: the base image this snapshot depends on is gone: ${BASE_IMAGE}" >&2
-        echo "       restoring would produce an unbootable clone — run 'dfly-vm destroy' and rebuild." >&2
+        echo "       restoring would produce an unbootable clone — run 'dfvm destroy' and rebuild." >&2
         return 1
     fi
     echo "Stopping VM..."
@@ -681,7 +681,7 @@ cmd_restore() {
         echo "error: failed to restore from snapshot" >&2
         return 1
     fi
-    echo "✓ restored. Run 'dfly-vm up' to boot."
+    echo "✓ restored. Run 'dfvm up' to boot."
 }
 
 cmd_down() {
@@ -735,24 +735,24 @@ _list_instance() {
 }
 
 cmd_list() {
-    echo "Base images (${DFLY_IMAGES_DIR}):"
-    if [ -d "$DFLY_IMAGES_DIR" ] && [ -n "$(ls -A "$DFLY_IMAGES_DIR" 2>/dev/null)" ]; then
-        ls -1 "$DFLY_IMAGES_DIR" 2>/dev/null | sed 's/^/  /'
+    echo "Base images (${DFVM_IMAGES_DIR}):"
+    if [ -d "$DFVM_IMAGES_DIR" ] && [ -n "$(ls -A "$DFVM_IMAGES_DIR" 2>/dev/null)" ]; then
+        ls -1 "$DFVM_IMAGES_DIR" 2>/dev/null | sed 's/^/  /'
     else
-        echo "  (none — run: dfly-vm build-base)"
+        echo "  (none — run: dfvm build-base)"
     fi
-    echo "Project VMs (${DFLY_VMS_DIR}):"
-    if [ ! -d "$DFLY_VMS_DIR" ] || [ -z "$(ls -A "$DFLY_VMS_DIR" 2>/dev/null)" ]; then
+    echo "Project VMs (${DFVM_VMS_DIR}):"
+    if [ ! -d "$DFVM_VMS_DIR" ] || [ -z "$(ls -A "$DFVM_VMS_DIR" 2>/dev/null)" ]; then
         echo "  (none)"
         return 0
     fi
     local proj inst had_inst
-    for proj in "$DFLY_VMS_DIR"/*/; do
+    for proj in "$DFVM_VMS_DIR"/*/; do
         [ -d "$proj" ] || continue
         echo "  $(basename "$proj")"
         if [ -f "${proj}disk.qcow2" ]; then
             # Pre-migration flat layout (migrated on next per-project command).
-            echo "    (unmigrated single-VM layout — run any dfly-vm command here)"
+            echo "    (unmigrated single-VM layout — run any dfvm command here)"
             continue
         fi
         had_inst=0

@@ -8,7 +8,7 @@
 #   - Re-arms PFI so a per-project first boot can inject its SSH key
 #
 # Project-specific setup does NOT belong here — that is the per-project
-# .dfly-vm/provision.sh hook, run over SSH at `dfly-vm up`.
+# .dfvm/provision.sh hook, run over SSH at `dfvm up`.
 #
 # Ported VERBATIM from go-synth, which adapted
 # https://github.com/golang/build/blob/master/env/dragonfly-amd64/phase2.sh
@@ -25,7 +25,7 @@ echo "Phase 2: Package Updates Starting"
 echo "============================================"
 
 # CRITICAL: Make PFI look for a CD again on the next boot. This leaves the base
-# image "armed" so that the per-project first boot (dfly-vm up) can auto-run a
+# image "armed" so that the per-project first boot (dfvm up) can auto-run a
 # PFI key-install ISO. Without this, that first-boot key injection won't run!
 echo "Step 0: Re-arming PFI for the per-project first boot..."
 echo '/REQUIRE/a
