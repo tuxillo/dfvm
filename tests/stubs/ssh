@@ -3,6 +3,7 @@
 # STUB_POWEROFF says otherwise: "refuse" (no connection), "ignore" (accepted, but
 # nothing happens) or "late" (only the second request works).
 echo "ssh $*" >> "$STUB_LOG"
+[ -z "${STUB_SSH_DOWN:-}" ] || exit 255
 case "$*" in
     *poweroff*)
         [ "${STUB_POWEROFF:-}" = refuse ] && exit 255

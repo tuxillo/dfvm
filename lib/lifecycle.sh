@@ -139,8 +139,10 @@ _check_forward_ports_free() {
 # visible). SSH is forwarded on loopback only: the base image accepts root with a
 # well-known password, so the port must not be reachable from the network. Project
 # forwards listen on every interface. virtio-scsi disk (lun0) + swap (lun1), exactly as go-synth start-vm.sh.
+# Returns 2, silently, if the SSH port is taken; 1 for any other failure, after
+# passing on what QEMU said.
 _boot_daemonized() {
-    local port="$1" fwd="${2:-}"
+    local port="$1" fwd="${2:-}" rc=0 log="${VM_HOME}/.qemu-stderr"
     if [ ! -f "$VM_SWAP" ]; then
         qemu-img create -f qcow2 "$VM_SWAP" "$CFG_swap_size" >/dev/null || return 1
     fi
@@ -159,8 +161,16 @@ _boot_daemonized() {
         -net user,hostfwd=tcp:127.0.0.1:"${port}"-:22"${fwd}" \
         -daemonize \
         -pidfile "${VM_PID_FILE}" \
-        -display none 9>&- || return 1
-    [ -f "$VM_PID_FILE" ]
+        -display none 9>&- 2>"$log" || rc=1
+    [ -f "$VM_PID_FILE" ] || rc=1
+    if [ "$rc" -ne 0 ] \
+       && grep -qF "host forwarding rule 'tcp:127.0.0.1:${port}-:22'" "$log"; then
+        rc=2
+    else
+        cat "$log" >&2
+    fi
+    rm -f "$log"
+    return "$rc"
 }
 
 # Boot daemonized, forwarding project ports from $1 (a hostfwd string). Sets
@@ -171,17 +181,21 @@ _boot_daemonized() {
 # a pinned port is pointless). Otherwise a free port is auto-allocated, retrying
 # if QEMU can't bind: the bind is the only authoritative free-port test, so this
 # closes the probe→bind TOCTOU window (incl. two concurrent `up`s racing a port).
+# Any other failure (bad memory size, no KVM access) would only repeat itself, so it
+# is reported at once.
 _boot_with_free_port() {
-    local fwd="${1:-}"
+    local fwd="${1:-}" rc=0
 
     if [ -n "${CFG_ssh_port:-}" ] && [ "${CFG_ssh_port}" != "0" ]; then
         rm -f "$VM_PID_FILE"
         _write_runtime "$CFG_ssh_port" "${PROVISIONED:-0}" || return 1
-        if _boot_daemonized "$CFG_ssh_port" "$fwd"; then
+        _boot_daemonized "$CFG_ssh_port" "$fwd" || rc=$?
+        if [ "$rc" -eq 0 ]; then
             BOOT_PORT="$CFG_ssh_port"
             return 0
         fi
         rm -f "$VM_PID_FILE"
+        [ "$rc" -eq 2 ] || return 1
         echo "error: could not bind pinned ssh_port ${CFG_ssh_port} — is it already in use?" >&2
         echo "       clear ssh_port in .dfvm.toml to auto-allocate, or pick a free port." >&2
         return 1
@@ -189,15 +203,19 @@ _boot_with_free_port() {
 
     local port _
     for _ in 1 2 3 4 5 6 7 8; do
-        port="$(_alloc_ssh_port)" || return 1
+        port="$(_alloc_ssh_port)" || break
         rm -f "$VM_PID_FILE"            # ensure the pidfile reflects this attempt
         _write_runtime "$port" "${PROVISIONED:-0}" || return 1
-        if _boot_daemonized "$port" "$fwd"; then
+        rc=0
+        _boot_daemonized "$port" "$fwd" || rc=$?
+        if [ "$rc" -eq 0 ]; then
             BOOT_PORT="$port"
             return 0
         fi
         rm -f "$VM_PID_FILE"
+        [ "$rc" -eq 2 ] || return 1
     done
+    echo "error: could not find a free port for SSH" >&2
     return 1
 }
 
@@ -226,21 +244,35 @@ _boot_keyinstall() {
     return "$rc"
 }
 
-# Wait up to ~60s for SSH on port $1. 0 on success.
+# Wait for SSH on port $1, for at most DFVM_BOOT_TIMEOUT seconds. Returns 1, saying
+# why on stderr, if the guest does not answer in time or its QEMU is gone.
 _wait_for_ssh() {
-    local port="$1" i
-    for i in $(seq 1 60); do
-        # shellcheck disable=SC2046
-        if ssh $(dfvm_ssh_opts_batch "$port") -o ConnectTimeout=1 \
-            root@localhost "echo connected" >/dev/null 2>&1; then
+    local port="$1" start=$SECONDS waited next_note=10
+    dfvm_ssh_opts_batch "$port"
+    while :; do
+        # The shorter ConnectTimeout must come first: ssh uses the first value it
+        # is given for an option.
+        if ssh -o ConnectTimeout=2 "${SSH_OPTS[@]}" \
+            root@localhost "echo connected" >/dev/null 2>&1 </dev/null; then
             return 0
         fi
-        sleep 1
-        if [ $((i % 10)) -eq 0 ]; then
-            echo "   still waiting for SSH... (${i}s)"
+        if ! _is_running; then
+            echo "error: VM '${VM_LABEL}' stopped while booting" >&2
+            return 1
         fi
+        waited=$((SECONDS - start))
+        if [ "$waited" -ge "$DFVM_BOOT_TIMEOUT" ]; then
+            echo "error: VM '${VM_LABEL}' did not answer over SSH (port ${port}) within ${waited}s" >&2
+            echo "       It is left running; 'dfvm down --force' stops it. If it only needs more" >&2
+            echo "       time to boot, set DFVM_BOOT_TIMEOUT to more than ${DFVM_BOOT_TIMEOUT} seconds." >&2
+            return 1
+        fi
+        if [ "$waited" -ge "$next_note" ]; then
+            echo "   still waiting for SSH... (${waited}s)"
+            next_note=$((waited + 10))
+        fi
+        sleep 1
     done
-    return 1
 }
 
 # Ask the guest to power off and wait for its QEMU to exit. Returns 1, saying why
@@ -262,6 +294,7 @@ _poweroff_guest() {
         return 1
     fi
     [ "$limit" -le 30 ] || limit=30
+    dfvm_ssh_opts_batch "$port"
     while _is_running; do
         waited=$((SECONDS - start))
         if [ "$waited" -ge "$limit" ]; then
@@ -279,8 +312,7 @@ _poweroff_guest() {
         if [ "$waited" -ge "$next_ask" ]; then
             # sync flushes the filesystem early, in case we end up killing QEMU.
             # The ServerAlive options end a session that dies with the guest.
-            # shellcheck disable=SC2046
-            reply="$(ssh $(dfvm_ssh_opts_batch "$port") \
+            reply="$(ssh "${SSH_OPTS[@]}" \
                 -o ServerAliveInterval=5 -o ServerAliveCountMax=2 \
                 root@localhost 'echo dfvm-stopping; sync; poweroff' 2>/dev/null </dev/null)" || true
             if [[ "$reply" == *dfvm-stopping* ]]; then
@@ -647,25 +679,22 @@ _up_locked() {
     else
         echo "Booting VM '${VM_LABEL}' (mem=${CFG_memory} cpus=${CFG_cpus})..."
         if ! _boot_with_free_port "$FORWARD_HOSTFWD"; then
-            echo "error: VM failed to start (could not bind a free SSH port)" >&2
+            echo "error: VM '${VM_LABEL}' failed to start" >&2
             return 1
         fi
     fi
     local port="$BOOT_PORT"
 
     echo "Waiting for SSH (port ${port})..."
-    if ! _wait_for_ssh "$port"; then
-        echo "error: VM did not become reachable over SSH on port ${port}" >&2
-        return 1
-    fi
+    _wait_for_ssh "$port" || return 1
 
     # Provision once per clone, then snapshot the provisioned state for `restore`.
     if [ "${PROVISIONED:-0}" != "1" ]; then
         local hook="${PROJECT_DIR}/${CFG_provision}"
         if [ -f "$hook" ]; then
             echo "Running provision hook: ${CFG_provision}"
-            # shellcheck disable=SC2046
-            if ! ssh $(dfvm_ssh_opts_batch "$port") root@localhost '/usr/local/bin/bash -s' < "$hook"; then
+            dfvm_ssh_opts_batch "$port"
+            if ! ssh "${SSH_OPTS[@]}" root@localhost '/usr/local/bin/bash -s' < "$hook"; then
                 echo "error: provision hook failed; the VM is left running for inspection" >&2
                 echo "       (dfvm ssh). Fix the hook and run 'dfvm up' again to retry it." >&2
                 return 1
@@ -700,10 +729,7 @@ _up_locked() {
             return 1
         fi
         port="$BOOT_PORT"
-        if ! _wait_for_ssh "$port"; then
-            echo "error: VM did not come back after provisioning" >&2
-            return 1
-        fi
+        _wait_for_ssh "$port" || return 1
     fi
 
     echo "✓ VM '${VM_LABEL}' is up (ssh port ${port}). Try: dfvm ssh 'uname -a'"
@@ -715,8 +741,8 @@ cmd_ssh() {
         echo "error: VM '${VM_LABEL}' is not running. Run: dfvm up" >&2
         return 1
     fi
-    # shellcheck disable=SC2046
-    exec ssh $(dfvm_ssh_opts "$SSH_PORT") root@localhost "$@"
+    dfvm_ssh_opts "$SSH_PORT"
+    exec ssh "${SSH_OPTS[@]}" root@localhost "$@"
 }
 
 cmd_sync() {
@@ -729,8 +755,8 @@ cmd_sync() {
         echo "error: sync_path not set in .dfvm.toml" >&2
         return 1
     fi
-    # shellcheck disable=SC2046
-    if ! ssh $(dfvm_ssh_opts_batch "$SSH_PORT") root@localhost "mkdir -p '${CFG_sync_path}'"; then
+    dfvm_ssh_opts_batch "$SSH_PORT"
+    if ! ssh "${SSH_OPTS[@]}" root@localhost "mkdir -p '${CFG_sync_path}'"; then
         echo "error: could not create ${CFG_sync_path} in '${VM_LABEL}'" >&2
         return 1
     fi
@@ -739,19 +765,28 @@ cmd_sync() {
     # the project's `exclude = "..."` config key.
     local -a excludes=(--exclude='.git' --exclude='.dfvm' --exclude='.dfly-vm')
     if [ -n "${CFG_exclude:-}" ]; then
-        local IFS=',' e
-        for e in $CFG_exclude; do
+        # Split with read, which leaves patterns such as *.db for rsync to expand.
+        local e
+        local -a patterns=()
+        IFS=',' read -r -a patterns <<< "$CFG_exclude"
+        for e in "${patterns[@]}"; do
             e="${e#"${e%%[![:space:]]*}"}"   # ltrim
             e="${e%"${e##*[![:space:]]}"}"    # rtrim
             [ -n "$e" ] && excludes+=(--exclude="$e")
         done
     fi
 
+    # rsync takes the ssh command as one string and splits it itself; it honours
+    # quotes, with a doubled quote standing for a literal one.
+    local rsh="ssh" opt
+    for opt in "${SSH_OPTS[@]}"; do
+        rsh+=" '${opt//\'/\'\'}'"
+    done
+
     echo "Syncing ${PROJECT_DIR}/ -> ${CFG_sync_path}/ ..."
-    # shellcheck disable=SC2046
     if ! rsync -az --delete \
         "${excludes[@]}" \
-        -e "ssh $(dfvm_ssh_opts_batch "$SSH_PORT")" \
+        -e "$rsh" \
         "${PROJECT_DIR}/" "root@localhost:${CFG_sync_path}/"; then
         echo "error: sync to '${VM_LABEL}' failed; the VM may hold an incomplete copy" >&2
         return 1
@@ -779,9 +814,9 @@ cmd_test() {
     echo "Running test '${name}': ${DFVM_TESTS[$name]}"
     # The base image's default root shell is csh; run the (POSIX/bash) test
     # command under bash, fed via stdin to avoid remote-shell quoting pitfalls.
-    # shellcheck disable=SC2046
+    dfvm_ssh_opts_batch "$SSH_PORT"
     { printf 'cd %q || exit 1\n' "$CFG_sync_path"; printf '%s\n' "${DFVM_TESTS[$name]}"; } \
-        | ssh $(dfvm_ssh_opts_batch "$SSH_PORT") root@localhost '/usr/local/bin/bash -s'
+        | ssh "${SSH_OPTS[@]}" root@localhost '/usr/local/bin/bash -s'
 }
 
 cmd_status() {

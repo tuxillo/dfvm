@@ -6,6 +6,7 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TMP="$(mktemp -d)"
+REAL_PATH="$PATH"
 export PATH="${ROOT}/tests/stubs:${PATH}"
 unset "${!DFVM_@}" "${!DFLY_@}" 2>/dev/null || true
 PASS=0; FAIL=0; SKIP=0; BG=()
@@ -25,9 +26,9 @@ for c in qemu-img genisoimage ssh-keygen flock; do
 done
 
 # --- harness ---------------------------------------------------------------
-new() {   # new NAME: fresh data dir and project dir for one scenario
+new() {   # new NAME [DATA_DIR_NAME]: fresh data dir and project dir for one scenario
     T="${TMP}/$1"; P="${T}/proj"
-    export DFVM_DATA_DIR="${T}/data" STUB_LOG="${T}/log"
+    export DFVM_DATA_DIR="${T}/${2:-data}" STUB_LOG="${T}/log"
     mkdir -p "$P/.dfvm" "${DFVM_DATA_DIR}/images"; : > "$STUB_LOG"
     BASE="${DFVM_DATA_DIR}/images/dfly-6.4.2-base.qcow2"
     qemu-img create -q -f qcow2 "$BASE" 1M
@@ -88,6 +89,68 @@ else
     check "no partial snapshot is left" gone "$VM/provisioned.qcow2"
 fi
 chmod 700 "$VM/provisioned.qcow2.tmp" 2>/dev/null
+
+# 10: exclude patterns are for rsync, not for the local shell
+new exclude
+printf 'exclude = " *.db, bin ,s?b/[ab]"\n%s\n' "$(cat "$P/.dfvm.toml")" > "$P/.dfvm.toml"
+mkdir "$P/sub"; touch "$P/a.db" "$P/b.db" "$P/sub/a"
+run up; run sync;     check "sync works" ok
+check "exclude patterns reach rsync unexpanded" logged "--exclude=*.db --exclude=bin --exclude=s?b/[ab] "
+
+# 11: spaces (and a quote) in the data directory
+new spaces "my data's dir"
+run up;               check "up works with a space in the data directory" ok
+check "...and provisions" exists "$VM/provisioned.qcow2"
+check "ssh gets the key path" logged "-i ${DFVM_DATA_DIR}/vms/proj/id_ed25519 -o"
+printf '#!/bin/sh\nfor a; do echo "arg: $a"; done >> "$STUB_LOG"\n' > "$T/ssh"; chmod +x "$T/ssh"
+( cd "$P" && PATH="$T:${ROOT}/tests/stubs:$PATH" "${ROOT}/bin/dfvm" ssh uname >/dev/null 2>&1 </dev/null )
+check "...as one argument" logged "arg: ${DFVM_DATA_DIR}/vms/proj/id_ed25519"
+if RSYNC="$(PATH="$REAL_PATH" command -v rsync)"; then
+    : > "$STUB_LOG"; mkdir -p "$T/bin"; ln -s "$RSYNC" "$T/bin/rsync"; cp "$T/ssh" "$T/bin/ssh"
+    ( cd "$P" && PATH="$T/bin:$PATH" "${ROOT}/bin/dfvm" sync >/dev/null 2>&1 </dev/null )
+    check "...also through the real rsync" eq "$(grep -c "^arg: ${DFVM_DATA_DIR}/vms/proj/id_ed25519$" "$STUB_LOG")" 2
+else SKIP=$((SKIP + 1)); echo "skip - real rsync not installed"; fi
+run test unit;        check "test works" ok
+run restore;          check "restore works" ok
+run up; run down;     check "down is clean" says "✓ stopped"
+run destroy --yes;    check "destroy works" gone "$VM"
+
+# 12: the wait for SSH ends when it says it does
+new sshwait
+check "the short ConnectTimeout is the one ssh uses" eq "$(PATH="$REAL_PATH" ssh -F none -G -o ConnectTimeout=2 -o ConnectTimeout=5 x 2>/dev/null | grep '^connecttimeout')" "connecttimeout 2"
+t=$SECONDS; DFVM_BOOT_TIMEOUT=2 STUB_SSH_DOWN=1 run up
+check "up fails when the guest never answers" fails
+check "...and says so" says "did not answer over SSH"
+check "...on time" [ $((SECONDS - t)) -le 15 ]
+check "ssh is given the short ConnectTimeout first" logged "ssh -o ConnectTimeout=2 -p"
+run status;           check "...leaving the VM running" says "RUNNING"
+run up;               check "up resumes once it answers" ok
+new bootdeath
+( for _ in $(seq 100); do [ -s "$VM/vm.pid" ] && break; sleep 0.1; done; kill "$(cat "$VM/vm.pid")" ) & 
+t=$SECONDS; STUB_SSH_DOWN=1 run up
+check "up notices a VM that died while booting" says "stopped while booting"
+check "...without waiting" [ $((SECONDS - t)) -le 15 ]
+
+# 15: only a taken SSH port is worth another try
+boots() { grep -c -e -daemonize "$STUB_LOG"; }
+new qemufail
+STUB_QEMU_FAIL="cannot set up guest memory" run up
+check "up fails when QEMU cannot start" fails
+check "...with QEMU's own message" says "qemu: cannot set up guest memory"
+check "...not blaming the port" silent "port"
+check "...after one try" eq "$(boots)" 1
+check "...leaving no log behind" gone "$VM/.qemu-stderr"
+: > "$STUB_LOG"
+STUB_QEMU_FAIL=port run up; check "a taken SSH port is retried" ok
+check "...quietly" silent "forwarding rule"
+new noports
+STUB_QEMU_FAIL=ports run up; check "running out of ports is reported" says "could not find a free port for SSH"
+check "...after 8 tries" eq "$(boots)" 8
+printf 'ssh_port = 45999\n%s\n' "$(cat "$P/.dfvm.toml")" > "$P/.dfvm.toml"; : > "$STUB_LOG"
+STUB_QEMU_FAIL=ports run up; check "a taken pinned port is named" says "pinned ssh_port 45999"
+check "...after one try" eq "$(boots)" 1
+STUB_QEMU_FAIL="no kvm" run up; check "another failure with a pinned port is not blamed on it" silent "pinned"
+check "...but shown" says "qemu: no kvm"
 
 # 4: stale pidfile naming an unrelated process
 new stalepid
@@ -206,8 +269,43 @@ if [ -e /dev/kvm ]; then
     mv "$BASE.away" "$BASE"
     run destroy --yes
     run build-base --force; check "rebuild proceeds, download fails" says "Download failed"
+    check "release checksums are looked up" logged "/iso-images/md5.txt"
     check "a failed rebuild keeps the old base" exists "$BASE"
+    new basequote "o'brien data"
+    rm "$BASE"; run build-base; check "download fails" says "Download failed"
+    check "a failed build cleans up in a directory with a quote" eq "$(ls -A "$DFVM_DATA_DIR/images")" ""
 else SKIP=$((SKIP + 1)); echo "skip - base image tests (no /dev/kvm)"; fi
+
+# --- ISO download (14): real curl on local files -----------------------------
+if ( PATH="$REAL_PATH"; command -v curl && command -v bzip2 ) >/dev/null; then
+    new fetch
+    S="$T/srv"; mkdir -p "$S"; echo iso > "$S/x.iso"; bzip2 -k "$S/x.iso"
+    fetch() {   # fetch SUMFILE [MODE] [ISO]
+        rm -f "$T"/out.iso*
+        OUT="$(PATH="$REAL_PATH" "${ROOT}/lib/installer/fetch-dfly-image.sh" "$T/out.iso" \
+            "file://$S/${3:-x.iso.bz2}" "file://$S/$1" ${2:+"$2"} 2>&1)"; RC=$?
+    }
+    md5="$(md5sum < "$S/x.iso.bz2" | cut -d' ' -f1)"; zero="${md5//?/0}"
+    printf 'MD5 (gui-x.iso.bz2) = %s\nMD5 (x.iso.bz2) = %s\n' "$zero" "$md5" > "$S/md5.txt"
+    fetch md5.txt;    check "ISO matching md5.txt is accepted" says "Checksum verified"
+    check "...and unpacked" cmp -s "$T/out.iso" "$S/x.iso"
+    printf 'MD5 (x.iso.bz2) = %s\n' "$zero" > "$S/bad.txt"
+    for m in required optional; do
+        fetch bad.txt $m; check "ISO not matching is refused ($m)" says "Checksum mismatch"
+        check "...and not kept" eq "$RC$(ls "$T" | grep -c out.iso)" 10
+    done
+    fetch none.txt;   check "missing checksum list is an error" says "No checksum for x.iso.bz2"
+    check "...before downloading" silent "Downloading"
+    printf 'MD5 (other.iso.bz2) = %s\n' "$md5" > "$S/other.txt"
+    fetch other.txt;  check "ISO missing from the list is an error" fails
+    fetch none.txt optional; check "...but only a warning when optional" ok
+    check "...which says so" says "will not be verified"
+    echo "$(sha256sum < "$S/x.iso.bz2" | cut -d' ' -f1)  x.iso.bz2" > "$S/x.iso.bz2.sha256"
+    fetch x.iso.bz2.sha256; check "snapshot .sha256 is accepted" says "Checksum verified"
+    echo "$zero$zero  x.iso.bz2" > "$S/x.iso.bz2.sha256"
+    fetch x.iso.bz2.sha256; check "...and enforced" says "Checksum mismatch"
+    fetch none.txt optional nope.bz2; check "missing ISO is a failed download" says "Download failed"
+else SKIP=$((SKIP + 1)); echo "skip - ISO download tests (no curl or bzip2)"; fi
 
 # --- config parser (9) -----------------------------------------------------
 new parser

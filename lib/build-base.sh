@@ -16,7 +16,7 @@ _installer_dir() { echo "${DFVM_ROOT}/lib/installer"; }
 # Fail early with a clear message if a required host tool is missing.
 _build_base_check_deps() {
     local missing=0 c
-    for c in qemu-system-x86_64 genisoimage qemu-img curl bunzip2 sha256sum; do
+    for c in qemu-system-x86_64 genisoimage qemu-img curl bunzip2 sha256sum md5sum; do
         if ! command -v "$c" >/dev/null 2>&1; then
             echo "error: required tool not found: $c" >&2
             missing=1
@@ -77,7 +77,7 @@ cmd_build_base() {
     # `--version snapshot` is an alias for the snapshot channel.
     [ "$version" = "snapshot" ] && snapshot=1
 
-    local iso base url installer sha_url="" buildid=""
+    local iso base url installer sum_url sum_mode="required" buildid=""
     if [ "$snapshot" -eq 1 ]; then
         # Snapshot filenames aren't derivable from a version — resolve the newest
         # by listing the channel, then key the cached ISO by its build id (so a
@@ -93,11 +93,15 @@ cmd_build_base() {
         fi
         buildid="${fn#DragonFly-x86_64-}"; buildid="${buildid%.iso.bz2}"
         url="${DFVM_SNAPSHOT_BASE_URL}/${fn}"
-        sha_url="${url}.sha256"
+        sum_url="${url}.sha256"
         iso="${DFVM_CACHE_DIR}/dfly-snapshot-${buildid}.iso"
     else
         iso="$(dfvm_iso_path "$version")"
         url="$(dfvm_download_url "$version")"
+        # The mirror lists the MD5 sums of all releases in one file. A URL set by
+        # hand may well point somewhere without one.
+        sum_url="${url%/*}/md5.txt"
+        [ -z "$DFVM_DOWNLOAD_URL" ] || sum_mode="optional"
     fi
     base="$(dfvm_base_image_path "$version")"
     installer="$(_installer_dir)"
@@ -144,11 +148,11 @@ cmd_build_base() {
     # it survives even when this function's locals are out of scope. EXIT covers
     # normal/error exit; INT/TERM re-exit so the EXIT handler still runs — a plain
     # RETURN trap (the previous approach) never fired on SIGINT, orphaning the dir.
-    trap "rm -rf '${build_dir}'" EXIT
+    trap "rm -rf $(printf '%q' "$build_dir")" EXIT
     trap 'exit 130' INT TERM
 
     # --- Fetch installer ISO -------------------------------------------------
-    "${installer}/fetch-dfly-image.sh" "$iso" "$url" "$sha_url" || return 1
+    "${installer}/fetch-dfly-image.sh" "$iso" "$url" "$sum_url" "$sum_mode" || return 1
 
     # run-phase.sh reads the disk / installer ISO / resources from the env.
     export VM_DISK="$work_disk"

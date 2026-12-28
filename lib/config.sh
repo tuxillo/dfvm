@@ -30,12 +30,17 @@ DFVM_MEMORY="${DFVM_MEMORY:-8G}"
 DFVM_CPUS="${DFVM_CPUS:-4}"
 DFVM_DISK_SIZE="${DFVM_DISK_SIZE:-40G}"   # base image disk size (build-base only)
 DFVM_SWAP_SIZE="${DFVM_SWAP_SIZE:-4G}"
-# How long a guest may take to power off before its QEMU is killed (seconds).
+# How long a guest may take to answer over SSH after boot, and to power off before
+# its QEMU is killed (seconds).
+DFVM_BOOT_TIMEOUT="${DFVM_BOOT_TIMEOUT:-120}"
 DFVM_STOP_TIMEOUT="${DFVM_STOP_TIMEOUT:-120}"
-if ! [[ "$DFVM_STOP_TIMEOUT" =~ ^[0-9]+$ ]]; then
-    echo "error: DFVM_STOP_TIMEOUT must be a number of seconds, not '${DFVM_STOP_TIMEOUT}'" >&2
-    exit 1
-fi
+for _v in DFVM_BOOT_TIMEOUT DFVM_STOP_TIMEOUT; do
+    if ! [[ "${!_v}" =~ ^[0-9]+$ ]]; then
+        echo "error: ${_v} must be a number of seconds, not '${!_v}'" >&2
+        exit 1
+    fi
+done
+unset _v
 
 # Installer download (bzip2-compressed ISO). Leave unset to derive per-version
 # via dfvm_download_url(); set explicitly to override the mirror/URL entirely.
@@ -580,11 +585,13 @@ _migrate_flat_layout() {
     return 0   # never leak the loop's final test result (set -e safety)
 }
 
-# SSH option string for reaching a project VM (depends on runtime SSH_PORT).
+# Set the array SSH_OPTS to the ssh options for reaching a project VM on port $1.
+# (An array, because the key's path may contain spaces.)
 # Interactive variant: allows a password fallback so a human can still log in
 # (used by `dfvm ssh`).
 dfvm_ssh_opts() {
-    echo "-p ${1} -i ${VM_SSH_KEY} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5"
+    SSH_OPTS=(-p "$1" -i "$VM_SSH_KEY" -o StrictHostKeyChecking=no
+              -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5)
 }
 
 # Non-interactive variant for scripted SSH (wait-for-ssh, graceful stop, provision,
@@ -592,5 +599,6 @@ dfvm_ssh_opts() {
 # blocking on a password prompt at /dev/tty (ConnectTimeout covers only connect,
 # not the auth phase).
 dfvm_ssh_opts_batch() {
-    echo "$(dfvm_ssh_opts "$1") -o BatchMode=yes"
+    dfvm_ssh_opts "$1"
+    SSH_OPTS+=(-o BatchMode=yes)
 }

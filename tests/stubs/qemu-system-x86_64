@@ -10,6 +10,15 @@ for a in "$@"; do
     prev="$a"
 done
 [ "$daemonize" -eq 1 ] || exit 0
+# STUB_QEMU_FAIL: "port" = the SSH port is taken, on the first boot only; "ports" =
+# on every boot; anything else = fail with that message.
+rule="$(grep -o 'tcp:127[^, ]*' <<< "$*")"
+case "${STUB_QEMU_FAIL:-}" in
+    port)  [ "$(grep -c -e -daemonize "$STUB_LOG")" -gt 1 ] || fail=1 ;;
+    ports) fail=1 ;;
+    ?*)    echo "qemu: ${STUB_QEMU_FAIL}" >&2; exit 1 ;;
+esac
+[ -z "${fail:-}" ] || { echo "qemu: Could not set up host forwarding rule '${rule}'" >&2; exit 1; }
 # Any descriptor dfvm leaks here stays open in the child, as with the real QEMU.
 STUB_VM_CHILD=1 setsid "$0" "$@" </dev/null >/dev/null 2>&1 &
 echo $! > "$pidfile"

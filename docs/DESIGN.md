@@ -47,10 +47,12 @@ COW restore loop. See the conversation history that produced this repo.
 Ported from go-synth's `auto-install.sh`, but **only phases 1 and 2**:
 
 Two ISO channels feed this. A **release** (default, `--version V`) has a
-version-derivable URL on the mirror. A **snapshot** (`--snapshot`) is the newest
-DEV build; its filename embeds a date + git revision, so the exact ISO is
-discovered by listing the snapshot directory, verified against its published
-`.sha256`, and cached under the rolling `snapshot` alias
+version-derivable URL on the mirror and is verified against the mirror's
+`md5.txt`; that catches a damaged download, but not a compromised mirror. (With a
+custom `DFVM_DOWNLOAD_URL`, a missing `md5.txt` is only a warning.) A **snapshot**
+(`--snapshot`) is the newest DEV build; its filename embeds a date + git revision,
+so the exact ISO is discovered by listing the snapshot directory, verified against
+its published `.sha256`, and cached under the rolling `snapshot` alias
 (`dfly-snapshot-base.qcow2`, with `dfly-snapshot.buildid` recording the resolved
 build). Everything downstream is identical — phases 1+2 don't care which channel
 produced the ISO.
