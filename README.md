@@ -51,7 +51,8 @@ dfvm test phase4           # run a named test from [tests] in the config
 dfvm ssh                   # interactive shell (or: dfvm ssh 'uname -a')
 dfvm restore               # reset this project's VM to freshly-provisioned
 dfvm down                  # stop the VM
-dfvm destroy               # delete this project's VM clone (base untouched)
+dfvm destroy               # delete this project's VM clone (base untouched);
+                           # asks first on a terminal, -y/--yes skips the question
 ```
 
 ## Base images & versions
@@ -76,7 +77,7 @@ chosen base, so different projects can run on different bases at the same time.
 `--snapshot` is a *rolling* alias: rebuilding it advances to the newest DEV build
 (the resolved build is recorded in `images/dfly-snapshot.buildid`). Rebuilding a
 base (`--force`) is refused while any project clone still depends on it — destroy
-those clones first.
+those clones first. The old base is kept until its replacement is complete.
 
 Guests boot with `-cpu host`, so on a KVM host with nested virtualization enabled
 they can themselves run hardware-accelerated VMs (e.g. DragonFly's NVMM).
@@ -89,6 +90,17 @@ A consuming repo carries two files (templates in `examples/`):
 |------|---------|
 | `.dfvm.toml`        | base `image_version`, resources, ssh/sync settings, `forward_ports`, optional `[vms.*]` tables, named test commands |
 | `.dfvm/provision.sh`| one-time per-clone setup run over SSH as root (the old "phase 3") |
+
+VM state is keyed by project name (`name`, or the directory's basename). If two
+directories resolve to the same name, `dfvm` refuses to run in the second one while
+the first still has VMs; give one of them its own `name`.
+
+The config is a subset of TOML: strings (`"..."` with escapes, or literal `'...'`),
+bare numbers, arrays for `forward_ports` and `exclude`, and the `[tests]` and
+`[vms.NAME]` tables. Anything else is reported as an error, never ignored.
+
+If the provision hook fails, the VM is left running so you can inspect it; fix the
+hook and run `dfvm up` again to retry.
 
 ## Multiple VMs per project
 

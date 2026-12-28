@@ -69,7 +69,7 @@ _load_runtime() {
 # so they survive across the port re-allocations within a single `up`.
 _write_runtime() {
     local port="$1" provisioned="$2"
-    mkdir -p "$VM_HOME"
+    mkdir -p "$VM_HOME" || return 1
     SSH_PORT="$port"
     PROVISIONED="$provisioned"
     cat > "$VM_RUNTIME_ENV" <<EOF
@@ -81,9 +81,7 @@ BASE_IMAGE="${BASE_IMAGE:-}"
 EOF
 }
 
-_is_running() {
-    [ -f "$VM_PID_FILE" ] && kill -0 "$(cat "$VM_PID_FILE")" 2>/dev/null
-}
+_is_running() { _pidfile_is_vm "$VM_PID_FILE"; }
 
 # Expand CFG_forward_ports into QEMU usermode hostfwd clauses, one per entry.
 # Usermode (SLIRP) is the only transport, so a guest port is reachable from the
@@ -142,8 +140,9 @@ _check_forward_ports_free() {
 _boot_daemonized() {
     local port="$1" fwd="${2:-}"
     if [ ! -f "$VM_SWAP" ]; then
-        qemu-img create -f qcow2 "$VM_SWAP" "$CFG_swap_size" >/dev/null
+        qemu-img create -f qcow2 "$VM_SWAP" "$CFG_swap_size" >/dev/null || return 1
     fi
+    # 9>&-: the daemonized QEMU must not inherit (and so keep) cmd_up's lock.
     qemu-system-x86_64 \
         -enable-kvm \
         -cpu host \
@@ -158,7 +157,7 @@ _boot_daemonized() {
         -net user,hostfwd=tcp::"${port}"-:22"${fwd}" \
         -daemonize \
         -pidfile "${VM_PID_FILE}" \
-        -display none
+        -display none 9>&- || return 1
     [ -f "$VM_PID_FILE" ]
 }
 
@@ -175,7 +174,7 @@ _boot_with_free_port() {
 
     if [ -n "${CFG_ssh_port:-}" ] && [ "${CFG_ssh_port}" != "0" ]; then
         rm -f "$VM_PID_FILE"
-        _write_runtime "$CFG_ssh_port" "${PROVISIONED:-0}"
+        _write_runtime "$CFG_ssh_port" "${PROVISIONED:-0}" || return 1
         if _boot_daemonized "$CFG_ssh_port" "$fwd"; then
             BOOT_PORT="$CFG_ssh_port"
             return 0
@@ -190,7 +189,7 @@ _boot_with_free_port() {
     for _ in 1 2 3 4 5 6 7 8; do
         port="$(_alloc_ssh_port)" || return 1
         rm -f "$VM_PID_FILE"            # ensure the pidfile reflects this attempt
-        _write_runtime "$port" "${PROVISIONED:-0}"
+        _write_runtime "$port" "${PROVISIONED:-0}" || return 1
         if _boot_daemonized "$port" "$fwd"; then
             BOOT_PORT="$port"
             return 0
@@ -246,12 +245,14 @@ _wait_for_ssh() {
 # guest flushes its filesystem (critical: a bare SIGKILL of QEMU loses unsynced
 # writes, e.g. the provision hook's changes). Falls back to SIGTERM then SIGKILL.
 # $1=force (1 => skip the graceful guest poweroff and signal immediately).
+# Only ever signals a process verified to be this VM's QEMU (a stale pidfile may
+# name an unrelated one). Returns 1 if the VM could not be stopped.
 _stop_vm() {
     local force="${1:-0}"
     [ -f "$VM_PID_FILE" ] || return 0
     local pid
     pid="$(cat "$VM_PID_FILE")"
-    if ! kill -0 "$pid" 2>/dev/null; then
+    if ! _is_running; then
         rm -f "$VM_PID_FILE"
         return 0
     fi
@@ -277,7 +278,7 @@ _stop_vm() {
     fi
 
     # Escalate if still alive (or immediately, when forced).
-    if kill -0 "$pid" 2>/dev/null; then
+    if _is_running; then
         kill "$pid" 2>/dev/null || true
         local _
         for _ in $(seq 1 10); do
@@ -285,9 +286,13 @@ _stop_vm() {
             sleep 1
         done
     fi
-    if kill -0 "$pid" 2>/dev/null; then
+    if _is_running; then
         kill -9 "$pid" 2>/dev/null || true
         sleep 1
+    fi
+    if _is_running; then
+        echo "error: could not stop VM '${VM_LABEL}' (pid ${pid})" >&2
+        return 1
     fi
     rm -f "$VM_PID_FILE"
 }
@@ -296,10 +301,10 @@ _stop_vm() {
 _make_keyinstall_iso() {
     local out="$1" data_dir
     data_dir="${VM_HOME}/keyinstall-data"
-    mkdir -p "$data_dir"
-    cp "${VM_SSH_KEY}.pub" "${data_dir}/ssh_key.pub"
+    mkdir -p "$data_dir" || return 1
+    cp "${VM_SSH_KEY}.pub" "${data_dir}/ssh_key.pub" || return 1
     "${DFVM_ROOT}/lib/installer/make-phase-iso.sh" \
-        "${DFVM_ROOT}/lib/installer/keyinstall.sh" "$out" "$data_dir" >/dev/null
+        "${DFVM_ROOT}/lib/installer/keyinstall.sh" "$out" "$data_dir" >/dev/null || return 1
     rm -rf "$data_dir"
 }
 
@@ -340,6 +345,24 @@ _reject_late_selectors() {
                 echo "       put it first, e.g. 'dfvm up --vm web' (not 'up ... --vm web')." >&2
                 return 1 ;;
         esac
+    done
+    return 0
+}
+
+# Reject arguments command $1 does not take. Ignoring them is dangerous: a
+# misspelled flag would be dropped and e.g. `destroy` would go ahead regardless.
+_check_args() {
+    local fn="$1" a n=0; shift
+    [ "$fn" = "cmd_ssh" ] && return 0     # everything is the remote command
+    for a in "$@"; do
+        case "${fn}:${a}" in
+            cmd_down:-f|cmd_down:--force) continue ;;
+            cmd_destroy:-y|cmd_destroy:--yes) continue ;;
+            cmd_test:-*) : ;;
+            cmd_test:*) n=$((n + 1)); [ "$n" -eq 1 ] && continue ;;
+        esac
+        echo "error: unexpected argument '${a}' for '${fn#cmd_}' (see: dfvm help)" >&2
+        return 1
     done
     return 0
 }
@@ -401,6 +424,7 @@ run_project_cmd() {
     if [ "$fn" != "cmd_ssh" ]; then
         _reject_late_selectors "${SEL_REST[@]}" || return 1
     fi
+    _check_args "$fn" "${SEL_REST[@]}" || return 1
     _resolve_targets "$fn" || return 1
 
     local t rc=0 multi=0
@@ -408,6 +432,8 @@ run_project_cmd() {
     for t in "${TARGETS[@]}"; do
         _select_vm "$t"
         [ "$multi" -eq 1 ] && echo "=== ${VM_LABEL} ==="
+        # NOTE: being on the left of `||` disables `set -e` for everything the
+        # command runs, so each cmd_* must check its own steps explicitly.
         "$fn" "${SEL_REST[@]}" || rc=1
     done
     return "$rc"
@@ -429,16 +455,62 @@ _cmd_up_abort_cleanup() {
 }
 _cmd_up_disarm() { DFVM_UP_PARTIAL=""; trap - EXIT INT TERM; }
 
+# Boot (creating and provisioning if needed) the selected VM. Serialized per VM: a
+# second `up` could otherwise run the provision hook twice at once, or discard the
+# disk the first is still building. The lock is a sibling of VM_HOME, since a
+# failed clone removes that directory.
 cmd_up() {
-    local base FORWARD_HOSTFWD
+    local rc=0
+    mkdir -p "$PROJECT_VMS_DIR" || return 1
+    exec 9>"${PROJECT_VMS_DIR}/.${VM_NAME}.lock" || return 1
+    if ! flock -n 9; then
+        echo "error: another 'dfvm up' is already in progress for '${VM_LABEL}'." >&2
+        exec 9>&-
+        return 1
+    fi
+    _up_locked || rc=1
+    exec 9>&-
+    return "$rc"
+}
+
+# Create the project's SSH key if it has none. The key is shared by all of the
+# project's VMs while cmd_up's lock is per VM, so this takes its own: otherwise two
+# first-time `up`s could replace the key one of them already installed. (VM names
+# can't contain a dash, so the lock name can't clash with a VM's.)
+_ensure_ssh_key() {
+    (
+        flock 8 || exit 1
+        [ -f "$VM_SSH_KEY" ] && exit 0
+        echo "Generating per-project SSH key..."
+        ssh-keygen -t ed25519 -f "$VM_SSH_KEY" -N '' -C "dfvm-${PROJECT_NAME}" >/dev/null
+    ) 8>"${PROJECT_VMS_DIR}/.ssh-key.lock"
+}
+
+_up_locked() {
+    local base FORWARD_HOSTFWD running=0
     DFVM_UP_PARTIAL=""
     base="$(dfvm_base_image_path "$CFG_image_version")"
 
     _load_runtime
 
+    # Claim the project name for this directory (see _check_project_owner).
+    printf '%s\n' "$PROJECT_DIR" > "$PROJECT_OWNER_FILE" || return 1
+
     if _is_running; then
-        echo "VM '${VM_LABEL}' already running (pid $(cat "$VM_PID_FILE"), ssh port ${SSH_PORT:-?})"
-        return 0
+        if [ "${PROVISIONED:-0}" = "1" ]; then
+            echo "VM '${VM_LABEL}' already running (pid $(cat "$VM_PID_FILE"), ssh port ${SSH_PORT:-?})"
+            return 0
+        fi
+        if [ -z "${SSH_PORT:-}" ]; then
+            echo "error: VM '${VM_LABEL}' is running but its state file is missing or damaged:" >&2
+            echo "       ${VM_RUNTIME_ENV}" >&2
+            echo "       run 'dfvm down --force', then 'dfvm up'." >&2
+            return 1
+        fi
+        # An earlier `up` failed after boot (provision hook, SSH timeout) and left
+        # the VM running for inspection. It is not usable yet: finish the job.
+        echo "VM '${VM_LABEL}' is running but was never provisioned; resuming..."
+        running=1
     fi
 
     # Expand project port forwards once, up front: a malformed forward_ports entry
@@ -449,7 +521,8 @@ cmd_up() {
     fi
     # Catch a host-port collision now (with the port named) rather than as a
     # misleading SSH-bind failure after cloning — see _check_forward_ports_free.
-    _check_forward_ports_free || return 1
+    # (A VM we are resuming holds its own forwarded ports.)
+    [ "$running" -eq 1 ] || _check_forward_ports_free || return 1
 
     # Validate the base/version before touching anything.
     if [ -f "$VM_DISK" ]; then
@@ -475,7 +548,7 @@ cmd_up() {
         return 1
     fi
 
-    mkdir -p "$VM_HOME"
+    mkdir -p "$VM_HOME" || return 1
 
     # Persistent state recorded into runtime.env (see _write_runtime). KEYED is
     # preserved across loads so we don't re-inject the key into an existing clone.
@@ -483,10 +556,7 @@ cmd_up() {
     BASE_IMAGE="$base"
     KEYED="${KEYED:-0}"
 
-    if [ ! -f "$VM_SSH_KEY" ]; then
-        echo "Generating per-project SSH key..."
-        ssh-keygen -t ed25519 -f "$VM_SSH_KEY" -N '' -C "dfvm-${PROJECT_NAME}" >/dev/null
-    fi
+    _ensure_ssh_key || return 1
 
     local fresh=0
     if [ ! -f "$VM_DISK" ]; then
@@ -498,19 +568,24 @@ cmd_up() {
         trap '_cmd_up_abort_cleanup' EXIT
         trap '_cmd_up_abort_cleanup; exit 130' INT TERM
         echo "COW-cloning base image -> ${VM_DISK}"
-        qemu-img create -f qcow2 -F qcow2 -b "$base" "$VM_DISK" >/dev/null
-        qemu-img create -f qcow2 "$VM_SWAP" "$CFG_swap_size" >/dev/null
+        if ! qemu-img create -f qcow2 -F qcow2 -b "$base" "$VM_DISK" >/dev/null \
+           || ! qemu-img create -f qcow2 "$VM_SWAP" "$CFG_swap_size" >/dev/null; then
+            echo "error: could not create the disks for '${VM_LABEL}'" >&2
+            _cmd_up_abort_cleanup
+            _cmd_up_disarm
+            return 1
+        fi
     fi
 
     # Inject the per-project SSH key on first boot. Keyed-ness is tracked
     # independently of disk presence, and a failed key-install boot removes the
     # partial clone so a later `up` retries cleanly (rather than booting a clone
     # that can never be reached over SSH).
-    if [ "$fresh" -eq 1 ] || [ "${KEYED}" != "1" ]; then
+    # Never on a running VM: it holds the disk, and a failure here deletes it.
+    if [ "$running" -eq 0 ] && { [ "$fresh" -eq 1 ] || [ "${KEYED}" != "1" ]; }; then
         echo "First boot: injecting SSH key via PFI..."
         local key_iso="${VM_HOME}/keyinstall.iso"
-        _make_keyinstall_iso "$key_iso"
-        if ! _boot_keyinstall "$key_iso"; then
+        if ! _make_keyinstall_iso "$key_iso" || ! _boot_keyinstall "$key_iso"; then
             echo "error: key-install boot failed; removing partial clone so 'dfvm up' can retry cleanly" >&2
             if [ "$fresh" -eq 1 ]; then
                 _cmd_up_abort_cleanup      # remove the whole fresh clone dir
@@ -528,10 +603,14 @@ cmd_up() {
     # inspection rather than deleting it).
     _cmd_up_disarm
 
-    echo "Booting VM '${VM_LABEL}' (mem=${CFG_memory} cpus=${CFG_cpus})..."
-    if ! _boot_with_free_port "$FORWARD_HOSTFWD"; then
-        echo "error: VM failed to start (could not bind a free SSH port)" >&2
-        return 1
+    if [ "$running" -eq 1 ]; then
+        BOOT_PORT="$SSH_PORT"
+    else
+        echo "Booting VM '${VM_LABEL}' (mem=${CFG_memory} cpus=${CFG_cpus})..."
+        if ! _boot_with_free_port "$FORWARD_HOSTFWD"; then
+            echo "error: VM failed to start (could not bind a free SSH port)" >&2
+            return 1
+        fi
     fi
     local port="$BOOT_PORT"
 
@@ -548,7 +627,8 @@ cmd_up() {
             echo "Running provision hook: ${CFG_provision}"
             # shellcheck disable=SC2046
             if ! ssh $(dfvm_ssh_opts_batch "$port") root@localhost '/usr/local/bin/bash -s' < "$hook"; then
-                echo "error: provision hook failed" >&2
+                echo "error: provision hook failed; the VM is left running for inspection" >&2
+                echo "       (dfvm ssh). Fix the hook and run 'dfvm up' again to retry it." >&2
                 return 1
             fi
         else
@@ -556,8 +636,15 @@ cmd_up() {
         fi
 
         echo "Snapshotting provisioned state..."
-        _stop_vm
-        cp "$VM_DISK" "$(_provisioned_image)"
+        _stop_vm || return 1
+        # Copy aside, then rename: a partial copy must never pass for a snapshot.
+        local snap
+        snap="$(_provisioned_image)"
+        if ! cp "$VM_DISK" "${snap}.tmp" || ! mv "${snap}.tmp" "$snap"; then
+            rm -f "${snap}.tmp"
+            echo "error: could not snapshot the provisioned state; run 'dfvm up' to retry" >&2
+            return 1
+        fi
         PROVISIONED=1
 
         echo "Re-booting VM for use..."
@@ -596,7 +683,10 @@ cmd_sync() {
         return 1
     fi
     # shellcheck disable=SC2046
-    ssh $(dfvm_ssh_opts_batch "$SSH_PORT") root@localhost "mkdir -p '${CFG_sync_path}'"
+    if ! ssh $(dfvm_ssh_opts_batch "$SSH_PORT") root@localhost "mkdir -p '${CFG_sync_path}'"; then
+        echo "error: could not create ${CFG_sync_path} in '${VM_LABEL}'" >&2
+        return 1
+    fi
 
     # Always exclude VCS/tooling dirs; append any comma-separated patterns from
     # the project's `exclude = "..."` config key.
@@ -612,10 +702,13 @@ cmd_sync() {
 
     echo "Syncing ${PROJECT_DIR}/ -> ${CFG_sync_path}/ ..."
     # shellcheck disable=SC2046
-    rsync -az --delete \
+    if ! rsync -az --delete \
         "${excludes[@]}" \
         -e "ssh $(dfvm_ssh_opts_batch "$SSH_PORT")" \
-        "${PROJECT_DIR}/" "root@localhost:${CFG_sync_path}/"
+        "${PROJECT_DIR}/" "root@localhost:${CFG_sync_path}/"; then
+        echo "error: sync to '${VM_LABEL}' failed; the VM may hold an incomplete copy" >&2
+        return 1
+    fi
     echo "✓ synced"
 }
 
@@ -674,7 +767,7 @@ cmd_restore() {
         return 1
     fi
     echo "Stopping VM..."
-    _stop_vm 1   # discarding the live disk anyway; no need to flush the guest
+    _stop_vm 1 || return 1   # discarding the live disk; no need to flush the guest
     echo "Restoring '${VM_LABEL}' to provisioned state (COW reset)..."
     rm -f "$VM_DISK" "$VM_SWAP"
     if ! qemu-img create -f qcow2 -F qcow2 -b "$snap" "$VM_DISK" >/dev/null; then
@@ -699,19 +792,28 @@ cmd_down() {
     else
         echo "Stopping VM '${VM_LABEL}'..."
     fi
-    _stop_vm "$force"
+    _stop_vm "$force" || return 1
     echo "✓ stopped"
 }
 
 cmd_destroy() {
-    _stop_vm 1   # about to delete the clone; skip the graceful poweroff
     if [ ! -d "$VM_HOME" ]; then
         echo "VM '${VM_LABEL}': nothing to destroy"
         return 0
     fi
+    # Confirm only when someone is there to answer, so scripts keep working.
+    if [ "${1:-}" != "-y" ] && [ "${1:-}" != "--yes" ] && [ -t 0 ]; then
+        local reply=""
+        read -r -p "Destroy VM '${VM_LABEL}' and everything on its disk? [y/N] " reply || true
+        case "$reply" in
+            y|Y|yes|YES|Yes) : ;;
+            *) echo "not destroyed"; return 1 ;;
+        esac
+    fi
+    _stop_vm 1 || return 1   # about to delete the clone; skip the graceful poweroff
     # Safety: only ever remove this project's VM dir, never the shared base.
     echo "Destroying VM clone: ${VM_HOME}"
-    rm -rf "$VM_HOME"
+    rm -rf "$VM_HOME" || return 1
     echo "✓ destroyed (shared base image untouched)"
 }
 
@@ -719,7 +821,7 @@ cmd_destroy() {
 _list_instance() {
     local dir="$1" name running="stopped" port="" prov="" pid
     name="$(basename "$dir")"
-    if [ -f "${dir}/vm.pid" ] && kill -0 "$(cat "${dir}/vm.pid" 2>/dev/null)" 2>/dev/null; then
+    if _pidfile_is_vm "${dir}/vm.pid"; then
         running="running"
     fi
     if [ -f "${dir}/runtime.env" ]; then

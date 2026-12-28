@@ -97,6 +97,7 @@ ${XDG_DATA_HOME:-~/.local/share}/dfvm/
 └── vms/
     └── <project-name>/
         ├── id_ed25519[.pub]           # SSH key, shared by every VM in the project
+        ├── project-dir                # directory that owns this project name
         └── <vm-name>/                 # one dir per VM ("default" if none declared)
             ├── disk.qcow2             # COW clone (backing = base image)
             ├── swap.qcow2
@@ -123,7 +124,7 @@ implicit `default`). A pre-multi-VM project whose state sat directly under
 | `dfvm status`        | running? pid? ssh port? |
 | `dfvm restore`       | reset this project's clone to provisioned state |
 | `dfvm down`          | stop the VM (graceful, then force) |
-| `dfvm destroy`       | delete this project's clone (base untouched) |
+| `dfvm destroy`       | delete this project's clone (base untouched); confirms on a terminal unless `--yes` |
 | `dfvm list`          | list base images and per-project VMs (grouped by project) in the cache |
 
 Per-project commands accept a leading `-n`/`--vm NAME` selector, or `--all`

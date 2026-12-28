@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Stub ssh. Logs its arguments, runs nothing; `poweroff` stops the stub VM.
+echo "ssh $*" >> "$STUB_LOG"
+case "$*" in
+    *poweroff*)
+        for p in "$DFVM_DATA_DIR"/vms/*/*/vm.pid; do kill "$(cat "$p")" 2>/dev/null; done ;;
+    *"bash -s"*)
+        sed 's/^/stdin: /' >> "$STUB_LOG"
+        sleep "${STUB_HOOK_SLEEP:-0}"
+        exit "${STUB_HOOK_RC:-0}" ;;
+esac
+exit 0

@@ -4,12 +4,13 @@ PREFIX ?= $(HOME)/.local
 BINDIR  = $(PREFIX)/bin
 SELF   := $(abspath bin/dfvm)
 
-.PHONY: install uninstall lint help
+.PHONY: install uninstall lint test help
 
 help:
 	@echo "make install    symlink bin/dfvm into $(BINDIR)"
 	@echo "make uninstall  remove the symlink"
 	@echo "make lint       shellcheck bin/ and lib/ (if shellcheck installed)"
+	@echo "make test       run the regression tests (no VM is booted)"
 
 install:
 	@mkdir -p "$(BINDIR)"
@@ -28,3 +29,6 @@ lint:
 	else \
 		echo "shellcheck not installed — skipping"; \
 	fi
+
+test:
+	@bash tests/run.sh

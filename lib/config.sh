@@ -79,6 +79,37 @@ dfvm_snapshot_latest_filename() {
         | grep .
 }
 
+# True if the pidfile $1 names a live process that really is the QEMU we started
+# with that pidfile. A pidfile outlives a host crash or reboot, after which its
+# PID may belong to an unrelated process, so "the PID is alive" is not enough:
+# the process must also carry our own `-pidfile <path>` on its command line.
+_pidfile_is_vm() {
+    local pidfile="$1" pid arg prev=""
+    local -a argv=()
+    [ -f "$pidfile" ] || return 1
+    pid="$(cat "$pidfile" 2>/dev/null)" || return 1
+    [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+    kill -0 "$pid" 2>/dev/null || return 1
+    { mapfile -d '' -t argv < "/proc/${pid}/cmdline"; } 2>/dev/null || return 1
+    for arg in "${argv[@]}"; do
+        if [ "$prev" = "-pidfile" ]; then
+            # -ef also accepts another spelling of the same path (e.g. a symlink).
+            [ "$arg" = "$pidfile" ] || [ "$arg" -ef "$pidfile" ]
+            return
+        fi
+        prev="$arg"
+    done
+    return 1
+}
+
+# Echo the backing file recorded in qcow2 image $1 (empty if it has none). `-U`
+# allows reading an image that a running VM holds locked.
+_qcow2_backing() {
+    qemu-img info -U --output=json "$1" 2>/dev/null \
+        | grep -oE '"backing-filename": *"[^"]*"' | head -n1 \
+        | sed -E 's/.*"backing-filename": *"([^"]*)".*/\1/' || true
+}
+
 # One-time migration from the pre-rename data dir (~/.local/share/dfly-vm) to the
 # current one. It moves the whole tree, then repoints every COW clone's qcow2
 # backing chain (disk -> provisioned -> base) and the BASE_IMAGE recorded in each
@@ -99,7 +130,7 @@ _migrate_data_dir() {
     local pf
     for pf in "$old"/vms/*/vm.pid "$old"/vms/*/*/vm.pid; do
         [ -f "$pf" ] || continue
-        if kill -0 "$(cat "$pf" 2>/dev/null)" 2>/dev/null; then
+        if _pidfile_is_vm "$pf"; then
             echo "error: a VM under the legacy dfly-vm data dir is still running." >&2
             echo "       stop it first (dfly-vm down) so dfvm can migrate the data dir." >&2
             return 1
@@ -124,15 +155,13 @@ _migrate_data_dir() {
     # unsafe/quick mode: it rewrites the recorded backing filename only, with no
     # data I/O — correct here, since the bytes just moved with the tree.
     #
-    # The `|| true` on the extraction is load-bearing: an image with no backing
-    # file (a base image, or swap) makes `grep` exit nonzero, which under the
+    # The `|| true` in _qcow2_backing is load-bearing: an image with no backing
+    # file (a base image, or swap) makes its `grep` exit nonzero, which under the
     # caller's `set -e`/pipefail would abort the function *after* the move,
     # leaving a half-migrated tree. Best-effort repointing must never do that.
     local disk backing rest
     while IFS= read -r disk; do
-        backing="$(qemu-img info --output=json "$disk" 2>/dev/null \
-            | grep -oE '"backing-filename": *"[^"]*"' | head -n1 \
-            | sed -E 's/.*"backing-filename": *"([^"]*)".*/\1/' || true)"
+        backing="$(_qcow2_backing "$disk")"
         [ -n "$backing" ] || continue          # no backing (e.g. swap): nothing to fix
         case "$backing" in
             "$old"/*)
@@ -189,6 +218,9 @@ DFVM_OVERRIDE_KEYS="image_version memory cpus swap_size ssh_port sync_path provi
 # override. Anything else is a typo and is rejected by _parse_toml.
 DFVM_TOPLEVEL_KEYS="name ${DFVM_OVERRIDE_KEYS}"
 
+# Keys whose value may be an array; stored as a comma-joined string.
+DFVM_LIST_KEYS="forward_ports exclude"
+
 # Walk up from $PWD to find the project root containing the config file. The
 # legacy .dfly-vm.toml name is still accepted so projects don't have to rename in
 # lockstep; .dfvm.toml wins if both are present in the same dir.
@@ -209,18 +241,108 @@ find_project_config() {
 # True if space-list $2 contains word $1 (whitespace-delimited exact match).
 _word_in_list() { [[ " $2 " == *" $1 "* ]]; }
 
-# Minimal TOML subset parser: `key = "value"` / `key = 4`, and a [tests] table.
-# Intentionally tiny (no deps). Full-line comments (#...) and blank lines ignored,
-# as are inline comments after a value (a `#` inside a quoted string is kept).
-# Unknown sections/keys are rejected (see the allowlists) so typos fail loudly.
+# Parse the quoted string that text $1 starts with. Sets TOML_VAL to its value and
+# TOML_REST to whatever follows the closing quote; on failure returns 1 with the
+# reason in TOML_ERR. "..." honors backslash escapes, '...' is taken literally.
+_toml_string() {
+    local s="$1" q="${1:0:1}" n="${#1}" i=1 c
+    TOML_VAL=""; TOML_REST=""
+    case "$s" in
+        '"""'*|"'''"*) TOML_ERR="multi-line strings are not supported"; return 1 ;;
+    esac
+    while [ "$i" -lt "$n" ]; do
+        c="${s:i:1}"
+        if [ "$c" = "$q" ]; then
+            TOML_REST="${s:i+1}"
+            return 0
+        fi
+        if [ "$c" = "\\" ] && [ "$q" = '"' ]; then
+            i=$((i + 1)); c="${s:i:1}"
+            case "$c" in
+                '"'|"\\") : ;;
+                n) c=$'\n' ;;
+                r) c=$'\r' ;;
+                t) c=$'\t' ;;
+                *) TOML_ERR="unsupported escape '\\${c}' (write '\\\\' for a backslash, or use a '...' string)"
+                   return 1 ;;
+            esac
+        fi
+        TOML_VAL+="$c"
+        i=$((i + 1))
+    done
+    TOML_ERR="unterminated string"
+    return 1
+}
+
+# True if $1 holds nothing but whitespace and/or a comment.
+_toml_blank() { [[ "$1" =~ ^[[:space:]]*(#.*)?$ ]]; }
+
+# Parse the array of strings/numbers that text $1 starts with, reading more lines
+# from stdin (and advancing the caller's `lineno`) while it is still open. Sets
+# TOML_VAL to the elements joined with commas — the form the list-valued keys are
+# consumed in — and TOML_REST to what follows the `]`. Fails like _toml_string.
+_toml_array() {
+    local s="${1#[}" out="" item line want_comma=0
+    while :; do
+        while _toml_blank "$s"; do
+            if ! IFS= read -r line && [ -z "$line" ]; then
+                TOML_ERR="unterminated array"
+                return 1
+            fi
+            lineno=$((lineno + 1))
+            s="${line%$'\r'}"
+        done
+        s="${s#"${s%%[![:space:]]*}"}"   # ltrim
+        case "$s" in
+            ']'*)
+                TOML_VAL="$out"; TOML_REST="${s:1}"
+                return 0 ;;
+            ,*)
+                if [ "$want_comma" -eq 0 ]; then
+                    TOML_ERR="unexpected ',' in array"
+                    return 1
+                fi
+                want_comma=0; s="${s:1}"
+                continue ;;
+        esac
+        if [ "$want_comma" -eq 1 ]; then
+            TOML_ERR="expected ',' or ']' in array"
+            return 1
+        fi
+        case "$s" in
+            [\"\']*)
+                _toml_string "$s" || return 1
+                item="$TOML_VAL"; s="$TOML_REST" ;;
+            *)
+                if [[ ! "$s" =~ ^[A-Za-z0-9_.:+-]+ ]]; then
+                    TOML_ERR="cannot parse array element"
+                    return 1
+                fi
+                item="${BASH_REMATCH[0]}"; s="${s#"$item"}" ;;
+        esac
+        if [[ "$item" == *,* ]]; then
+            TOML_ERR="array elements may not contain a comma"
+            return 1
+        fi
+        out="${out:+${out},}${item}"
+        want_comma=1
+    done
+}
+
+# Minimal TOML subset parser (no deps): `key = value` pairs plus [tests] and
+# [vms.NAME] tables. Values are strings ("..." or '...'), bare numbers/words, and
+# — for the list-valued keys — arrays, which may span lines. Comments are allowed
+# wherever TOML allows them. Anything not understood is an ERROR, never skipped: a
+# line dropped here would silently change what a VM or a test does.
 _parse_toml() {
     local file="$1" section="" line key val lineno=0
     while IFS= read -r line || [ -n "$line" ]; do
         lineno=$((lineno + 1))
+        line="${line%$'\r'}"                      # tolerate CRLF files
         line="${line#"${line%%[![:space:]]*}"}"   # ltrim
         [ -z "$line" ] && continue
         [ "${line:0:1}" = "#" ] && continue
-        if [[ "$line" =~ ^\[(.+)\]$ ]]; then
+        if [[ "$line" =~ ^\[[[:space:]]*([^][[:space:]]+)[[:space:]]*\][[:space:]]*(#.*)?$ ]]; then
             section="${BASH_REMATCH[1]}"
             # Only [tests] and [vms.NAME] tables are recognized; anything else
             # (e.g. a mistyped [test]) is rejected so it can't silently no-op.
@@ -243,38 +365,94 @@ _parse_toml() {
             fi
             continue
         fi
-        if [[ "$line" =~ ^([A-Za-z0-9_]+)[[:space:]]*=[[:space:]]*(.*)$ ]]; then
-            key="${BASH_REMATCH[1]}"
-            val="${BASH_REMATCH[2]}"
-            if [ "${val:0:1}" = '"' ]; then
-                val="${val#\"}"        # drop opening quote
-                val="${val%%\"*}"      # keep up to closing quote (drops inline comment)
-            else
+        if [[ ! "$line" =~ ^([A-Za-z0-9_-]+|\"[^\"\\]+\"|\'[^\']+\')[[:space:]]*=[[:space:]]*(.*)$ ]]; then
+            echo "error: ${file}:${lineno}: cannot parse: ${line}" >&2
+            echo "       expected 'key = value', [tests] or [vms.NAME]." >&2
+            return 1
+        fi
+        key="${BASH_REMATCH[1]}"
+        val="${BASH_REMATCH[2]}"
+        case "$key" in [\"\']*) key="${key:1:${#key}-2}" ;; esac
+
+        # [tests] keys are arbitrary command names; config keys are validated
+        # against their allowlist so a typo (e.g. `memroy`) fails loudly
+        # instead of being silently dropped.
+        if [[ "$section" == vms.* ]] && ! _word_in_list "$key" "$DFVM_OVERRIDE_KEYS"; then
+            echo "error: ${file}:${lineno}: unknown key '${key}' in [${section}]" >&2
+            echo "       a [vms.*] table may set: ${DFVM_OVERRIDE_KEYS}." >&2
+            return 1
+        elif [ -z "$section" ] && ! _word_in_list "$key" "$DFVM_TOPLEVEL_KEYS"; then
+            echo "error: ${file}:${lineno}: unknown key '${key}'" >&2
+            echo "       valid keys: ${DFVM_TOPLEVEL_KEYS}." >&2
+            return 1
+        fi
+
+        TOML_ERR=""; TOML_REST=""
+        case "$val" in
+            [\"\']*)
+                _toml_string "$val" || true ;;
+            '['*)
+                if [ "$section" = "tests" ] || ! _word_in_list "$key" "$DFVM_LIST_KEYS"; then
+                    TOML_ERR="'${key}' does not take an array"
+                else
+                    _toml_array "$val" || true
+                fi ;;
+            *)
                 val="${val%%#*}"                          # drop inline comment
-                val="${val%"${val##*[![:space:]]}"}"      # rtrim
-            fi
-            # [tests] keys are arbitrary command names; config keys are validated
-            # against their allowlist so a typo (e.g. `memroy`) fails loudly
-            # instead of being silently dropped.
-            if [ "$section" = "tests" ]; then
-                DFVM_TESTS["$key"]="$val"
-            elif [[ "$section" == vms.* ]]; then
-                if ! _word_in_list "$key" "$DFVM_OVERRIDE_KEYS"; then
-                    echo "error: ${file}:${lineno}: unknown key '${key}' in [${section}]" >&2
-                    echo "       a [vms.*] table may set: ${DFVM_OVERRIDE_KEYS}." >&2
-                    return 1
-                fi
-                printf -v "VMCFG_${section#vms.}_${key}" '%s' "$val"
-            else
-                if ! _word_in_list "$key" "$DFVM_TOPLEVEL_KEYS"; then
-                    echo "error: ${file}:${lineno}: unknown key '${key}'" >&2
-                    echo "       valid keys: ${DFVM_TOPLEVEL_KEYS}." >&2
-                    return 1
-                fi
-                printf -v "CFG_${key}" '%s' "$val"
-            fi
+                TOML_VAL="${val%"${val##*[![:space:]]}"}" ;;   # rtrim
+        esac
+        if [ -z "$TOML_ERR" ] && ! _toml_blank "$TOML_REST"; then
+            TOML_ERR="unexpected text after the value: ${TOML_REST}"
+        fi
+        if [ -n "$TOML_ERR" ]; then
+            echo "error: ${file}:${lineno}: ${key}: ${TOML_ERR}" >&2
+            return 1
+        fi
+
+        if [ "$section" = "tests" ]; then
+            DFVM_TESTS["$key"]="$TOML_VAL"
+        elif [ -n "$section" ]; then
+            printf -v "VMCFG_${section#vms.}_${key}" '%s' "$TOML_VAL"
+        else
+            printf -v "CFG_${key}" '%s' "$TOML_VAL"
         fi
     done < "$file"
+}
+
+# Reject project names that can't safely be a directory name. The name becomes a
+# path component under DFVM_VMS_DIR (which `destroy` removes with rm -rf) and part
+# of QEMU's comma-separated -drive option and of ssh's option string.
+_validate_project_name() {
+    local name="$1" bad=$'[][:space:][:cntrl:]/,"\'`$*?[\\\\]'
+    if [ "$name" = "." ] || [ "$name" = ".." ] || [[ "$name" =~ $bad ]]; then
+        echo "error: invalid project name '${name}'." >&2
+        echo "       it may not contain spaces, slashes, commas, quotes or shell wildcards." >&2
+        echo "       set a valid one with: name = \"my-project\" in .dfvm.toml" >&2
+        return 1
+    fi
+}
+
+# VM state is keyed by project name, so two directories resolving to the same name
+# would silently share (and sync over, or destroy) each other's VMs. `up` records
+# the owning directory; every command refuses to run from a different one. State
+# whose owner no longer exists (the project was moved) or that holds no VM is free
+# to be taken over by the next `up`.
+_check_project_owner() {
+    local owner d
+    [ -f "$PROJECT_OWNER_FILE" ] || return 0
+    owner="$(cat "$PROJECT_OWNER_FILE")"
+    [ "$owner" = "$PROJECT_DIR" ] && return 0
+    [ "$owner" -ef "$PROJECT_DIR" ] && return 0
+    [ -f "${owner}/.dfvm.toml" ] || [ -f "${owner}/.dfly-vm.toml" ] || return 0
+    for d in "$PROJECT_VMS_DIR"/*/; do
+        [ -d "$d" ] || continue
+        echo "error: project name '${PROJECT_NAME}' is already used by another directory:" >&2
+        echo "       ${owner}" >&2
+        echo "       set a different name = \"...\" in one of the two .dfvm.toml files, or, to" >&2
+        echo "       hand its VMs over to this directory, remove ${PROJECT_OWNER_FILE}" >&2
+        return 1
+    done
+    return 0
 }
 
 # Load the project's .dfvm.toml, apply defaults, set per-VM paths.
@@ -320,8 +498,11 @@ load_project_config() {
         printf -v "PCFG_${k}" '%s' "${!cfgv-}"
     done
 
+    _validate_project_name "$CFG_name" || return 1
     PROJECT_NAME="$CFG_name"
     PROJECT_VMS_DIR="${DFVM_VMS_DIR}/${PROJECT_NAME}"
+    PROJECT_OWNER_FILE="${PROJECT_VMS_DIR}/project-dir"   # written at `up`
+    _check_project_owner || return 1
     _migrate_flat_layout || return 1
 }
 
@@ -379,7 +560,7 @@ _migrate_flat_layout() {
     local pdir="$PROJECT_VMS_DIR"
     [ -f "${pdir}/disk.qcow2" ] || return 0    # not the old flat layout
     [ -d "${pdir}/default" ] && return 0       # already migrated
-    if [ -f "${pdir}/vm.pid" ] && kill -0 "$(cat "${pdir}/vm.pid" 2>/dev/null)" 2>/dev/null; then
+    if _pidfile_is_vm "${pdir}/vm.pid"; then
         echo "error: '${PROJECT_NAME}' uses the old single-VM layout and is running." >&2
         echo "       run 'dfvm down' first so it can be migrated to the per-VM layout." >&2
         return 1

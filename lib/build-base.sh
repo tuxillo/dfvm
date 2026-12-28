@@ -33,6 +33,37 @@ _build_base_check_deps() {
     fi
 }
 
+# List (as <project>/<vm>) the clones that depend on base image $1. The backing
+# file recorded in each qcow2 is authoritative; runtime.env is consulted too, in
+# case an image can't be read. Searches at any depth, so it covers both the
+# per-VM layout and the old flat one.
+_base_dependents() {
+    local base="$1" f ref dir
+    [ -d "$DFVM_VMS_DIR" ] || return 0
+    while IFS= read -r f; do
+        # shellcheck disable=SC1090
+        case "$f" in
+            */runtime.env) ref="$(. "$f"; echo "${BASE_IMAGE:-}")" ;;
+            *)             ref="$(_qcow2_backing "$f")" ;;
+        esac
+        if [ -n "$ref" ] && { [ "$ref" = "$base" ] || [ "$ref" -ef "$base" ]; }; then
+            dir="$(dirname "$f")"
+            echo "${dir#"${DFVM_VMS_DIR}/"}"
+        fi
+    done < <(find "${DFVM_VMS_DIR}/" \( -name runtime.env -o -name '*.qcow2' \) 2>/dev/null) | sort -u
+}
+
+# Fail, naming the culprits, if any clone depends on base image $1.
+_refuse_if_base_in_use() {
+    local deps
+    deps="$(_base_dependents "$1")"
+    [ -n "$deps" ] || return 0
+    echo "error: cannot build ${1} — these VM clones depend on it:" >&2
+    printf '%s\n' "$deps" | sed 's/^/         /' >&2
+    echo "       run 'dfvm destroy' in each of those projects first." >&2
+    return 1
+}
+
 cmd_build_base() {
     local version="$DFVM_VERSION" force=0 snapshot=0
     while [ "$#" -gt 0 ]; do
@@ -88,26 +119,15 @@ cmd_build_base() {
             echo "       remove it or pass --force to rebuild." >&2
             return 1
         fi
-        # Refuse to pull the base out from under existing clones: their qcow2
-        # overlays reference it by absolute path and would not open afterwards.
-        local deps=() rt depbase
-        if [ -d "$DFVM_VMS_DIR" ]; then
-            for rt in "$DFVM_VMS_DIR"/*/runtime.env; do
-                [ -f "$rt" ] || continue
-                # shellcheck disable=SC1090
-                depbase="$(. "$rt"; echo "${BASE_IMAGE:-}")"
-                [ "$depbase" = "$base" ] && deps+=("$(basename "$(dirname "$rt")")")
-            done
-        fi
-        if [ "${#deps[@]}" -gt 0 ]; then
-            echo "error: cannot rebuild ${base} — these project clones depend on it:" >&2
-            printf '         %s\n' "${deps[@]}" >&2
-            echo "       run 'dfvm destroy' in each of those projects first." >&2
-            return 1
-        fi
-        echo "warning: --force given; removing existing base image ${base}"
-        rm -f "$base"
+        # The old base stays in place until the new one is complete, so a failed
+        # download or install doesn't leave the machine without any.
+        echo "note: --force given; ${base} will be replaced once the build succeeds"
     fi
+    # Refuse to change the base under existing clones: an overlay is only valid on
+    # top of the exact image it was created from. This applies even if the base
+    # file is gone — a rebuilt one would make those clones look usable again, but
+    # corrupt.
+    _refuse_if_base_in_use "$base" || return 1
 
     mkdir -p "$DFVM_CACHE_DIR" "$DFVM_IMAGES_DIR"
 
@@ -160,6 +180,8 @@ cmd_build_base() {
     # --- Promote the finished disk to the golden base image ------------------
     echo
     echo "Finalizing base image..."
+    # Check again: a project may have cloned the old base during the build.
+    _refuse_if_base_in_use "$base" || return 1
     if ! mv "$work_disk" "$base"; then
         echo "error: failed to move finished disk to ${base}" >&2
         return 1

@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Stub QEMU. With -daemonize it leaves a process behind whose command line looks
+# like the real one (dfvm identifies its VMs by it); otherwise it "powers off".
+[ -n "${STUB_VM_CHILD:-}" ] && { trap 'kill "$s"; exit 0' TERM; sleep 600 & s=$!; wait; exit 0; }
+prev="" pidfile="" daemonize=0
+for a in "$@"; do
+    [ "$prev" = "-pidfile" ] && pidfile="$a"
+    [ "$a" = "-daemonize" ] && daemonize=1
+    prev="$a"
+done
+[ "$daemonize" -eq 1 ] || exit 0
+# Any descriptor dfvm leaks here stays open in the child, as with the real QEMU.
+STUB_VM_CHILD=1 setsid "$0" "$@" </dev/null >/dev/null 2>&1 &
+echo $! > "$pidfile"
