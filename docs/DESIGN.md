@@ -124,7 +124,7 @@ implicit `default`). A pre-multi-VM project whose state sat directly under
 | `dfvm test [name]`   | run a named command from `[tests]` (no name → list them) |
 | `dfvm status`        | running? pid? ssh port? |
 | `dfvm restore`       | reset this project's clone to provisioned state |
-| `dfvm down`          | stop the VM (graceful, then force) |
+| `dfvm down`          | stop the VM: ask the guest to power off, and kill QEMU (with a warning) if it hasn't after `DFVM_STOP_TIMEOUT` seconds (120), or 30 if it never answers |
 | `dfvm destroy`       | delete this project's clone (base untouched); confirms on a terminal unless `--yes` |
 | `dfvm list`          | list base images and per-project VMs (grouped by project) in the cache |
 

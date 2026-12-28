@@ -243,14 +243,66 @@ _wait_for_ssh() {
     return 1
 }
 
+# Ask the guest to power off and wait for its QEMU to exit. Returns 1, saying why
+# on stderr, if that takes longer than DFVM_STOP_TIMEOUT seconds, or 30 seconds if
+# the guest never answered over SSH.
+#
+# The request is repeated until QEMU is gone. DragonFly's init discards a shutdown
+# signal that arrives while /etc/rc is still running, and sshd starts before that
+# ends, so a request sent right after boot can get lost. Repeating it is harmless.
+_poweroff_guest() {
+    local port="" start=$SECONDS waited=0 limit="$DFVM_STOP_TIMEOUT"
+    local answered=0 next_ask=0 next_note=10 reply
+    if [ -f "$VM_RUNTIME_ENV" ]; then
+        # shellcheck disable=SC1090
+        port="$(. "$VM_RUNTIME_ENV"; echo "${SSH_PORT:-}")"
+    fi
+    if [ -z "$port" ]; then
+        echo "warning: cannot ask the guest to power off: its SSH port is unknown" >&2
+        return 1
+    fi
+    [ "$limit" -le 30 ] || limit=30
+    while _is_running; do
+        waited=$((SECONDS - start))
+        if [ "$waited" -ge "$limit" ]; then
+            if [ "$answered" -eq 1 ]; then
+                echo "warning: the guest did not power off within ${limit}s" >&2
+            else
+                echo "warning: the guest did not answer over SSH within ${limit}s" >&2
+            fi
+            return 1
+        fi
+        if [ "$waited" -ge "$next_note" ]; then
+            echo "   waiting for the guest to power off... (${waited}s)"
+            next_note=$((waited + 10))
+        fi
+        if [ "$waited" -ge "$next_ask" ]; then
+            # sync flushes the filesystem early, in case we end up killing QEMU.
+            # The ServerAlive options end a session that dies with the guest.
+            # shellcheck disable=SC2046
+            reply="$(ssh $(dfvm_ssh_opts_batch "$port") \
+                -o ServerAliveInterval=5 -o ServerAliveCountMax=2 \
+                root@localhost 'echo dfvm-stopping; sync; poweroff' 2>/dev/null </dev/null)" || true
+            if [[ "$reply" == *dfvm-stopping* ]]; then
+                answered=1
+                limit="$DFVM_STOP_TIMEOUT"
+            fi
+            next_ask=$((SECONDS - start + 5))
+        fi
+        sleep 0.2
+    done
+}
+
 # Stop the VM, quiet if already stopped. Prefer a clean in-guest poweroff so the
 # guest flushes its filesystem (critical: a bare SIGKILL of QEMU loses unsynced
 # writes, e.g. the provision hook's changes). Falls back to SIGTERM then SIGKILL.
 # $1=force (1 => skip the graceful guest poweroff and signal immediately).
 # Only ever signals a process verified to be this VM's QEMU (a stale pidfile may
-# name an unrelated one). Returns 1 if the VM could not be stopped.
+# name an unrelated one).
+# Returns 0 if stopped as asked, 1 if the VM could not be stopped, 2 if it had to
+# be killed although a clean poweroff was wanted.
 _stop_vm() {
-    local force="${1:-0}"
+    local force="${1:-0}" killed=0
     [ -f "$VM_PID_FILE" ] || return 0
     local pid
     pid="$(cat "$VM_PID_FILE")"
@@ -259,24 +311,8 @@ _stop_vm() {
         return 0
     fi
 
-    if [ "$force" != "1" ]; then
-        # Graceful guest shutdown flushes the filesystem before powering off.
-        # BatchMode (dfvm_ssh_opts_batch) makes this fail fast if SSH is
-        # unreachable instead of blocking on a password prompt.
-        local port=""
-        if [ -f "$VM_RUNTIME_ENV" ]; then
-            # shellcheck disable=SC1090
-            port="$(. "$VM_RUNTIME_ENV"; echo "${SSH_PORT:-}")"
-        fi
-        if [ -n "$port" ]; then
-            # shellcheck disable=SC2046
-            ssh $(dfvm_ssh_opts_batch "$port") root@localhost 'sync; poweroff' >/dev/null 2>&1 || true
-        fi
-        local _
-        for _ in $(seq 1 20); do
-            kill -0 "$pid" 2>/dev/null || break
-            sleep 1
-        done
+    if [ "$force" != "1" ] && ! _poweroff_guest && _is_running; then
+        killed=2
     fi
 
     # Escalate if still alive (or immediately, when forced).
@@ -297,6 +333,7 @@ _stop_vm() {
         return 1
     fi
     rm -f "$VM_PID_FILE"
+    return "$killed"
 }
 
 # Build the PFI key-install ISO carrying this project's SSH public key.
@@ -638,7 +675,15 @@ _up_locked() {
         fi
 
         echo "Snapshotting provisioned state..."
-        _stop_vm || return 1
+        local stopped=0
+        _stop_vm || stopped=$?
+        if [ "$stopped" -eq 2 ]; then
+            # `restore` would bring back whatever state the kill left behind.
+            echo "error: the VM had to be killed, so its disk may be missing recent writes;" >&2
+            echo "       not taking a snapshot. Run 'dfvm up' to provision it again." >&2
+            return 1
+        fi
+        [ "$stopped" -eq 0 ] || return 1
         # Copy aside, then rename: a partial copy must never pass for a snapshot.
         local snap
         snap="$(_provisioned_image)"
@@ -794,8 +839,13 @@ cmd_down() {
     else
         echo "Stopping VM '${VM_LABEL}'..."
     fi
-    _stop_vm "$force" || return 1
-    echo "✓ stopped"
+    local stopped=0
+    _stop_vm "$force" || stopped=$?
+    case "$stopped" in
+        0) echo "✓ stopped" ;;
+        2) echo "warning: VM '${VM_LABEL}' was killed, not shut down cleanly; its latest writes may be lost" >&2 ;;
+        *) return 1 ;;
+    esac
 }
 
 cmd_destroy() {

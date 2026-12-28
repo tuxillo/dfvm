@@ -57,6 +57,7 @@ GLOBAL:
 ENVIRONMENT OVERRIDES:
   DFVM_VERSION, DFVM_MEMORY, DFVM_CPUS, DFVM_DISK_SIZE, DFVM_SWAP_SIZE,
   DFVM_DATA_DIR (cache location; default ~/.local/share/dfvm),
+  DFVM_STOP_TIMEOUT (seconds a guest may take to power off; default 120),
   DFVM_DOWNLOAD_URL (pin a release ISO URL), DFVM_SNAPSHOT_BASE_URL (snapshot dir)
 
 See docs/DESIGN.md for the full architecture.

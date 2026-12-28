@@ -109,6 +109,34 @@ run up;               check "up retries once the hook is fixed" ok
 check "...and snapshots" exists "$VM/provisioned.qcow2"
 check "...and records it" grep -q 'PROVISIONED="1"' "$VM/runtime.env"
 
+# stopping: a request can get lost, and a kill must not pass for a clean stop
+new stop
+run up; : > "$STUB_LOG"
+STUB_POWEROFF=late run down
+check "down repeats a lost power-off request" says "✓ stopped"
+check "...without killing the VM" silent "killed"
+run up
+DFVM_STOP_TIMEOUT=2 STUB_POWEROFF=ignore run down
+check "down says so when it had to kill the VM" says "was killed"
+check "...and why" says "did not power off within 2s"
+check "...and does not report a normal stop" silent "✓ stopped"
+run status;           check "...but the VM is stopped" says "stopped"
+run up
+DFVM_STOP_TIMEOUT=2 STUB_POWEROFF=refuse run down
+check "down reports a guest it cannot reach" says "did not answer over SSH within 2s"
+run up
+STUB_POWEROFF=ignore run down --force
+check "down --force does not wait or warn" eq "$RC$(grep -c -e warning -e waiting <<<"$OUT")" 00
+DFVM_STOP_TIMEOUT=soon run status; check "a bad DFVM_STOP_TIMEOUT is an error" fails
+
+new stopsnap
+DFVM_STOP_TIMEOUT=2 STUB_POWEROFF=ignore run up
+check "up fails if it had to kill the VM before the snapshot" fails
+check "...and takes no snapshot" gone "$VM/provisioned.qcow2"
+check "...and does not mark it provisioned" grep -q 'PROVISIONED="0"' "$VM/runtime.env"
+run up;               check "up recovers by provisioning again" ok
+check "...with a snapshot" exists "$VM/provisioned.qcow2"
+
 new concurrent
 ( cd "$P" && STUB_HOOK_SLEEP=3 "${ROOT}/bin/dfvm" up >/dev/null 2>&1 </dev/null ) & first=$!
 for _ in $(seq 100); do logged "stdin: echo hook" && break; sleep 0.1; done

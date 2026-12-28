@@ -30,6 +30,12 @@ DFVM_MEMORY="${DFVM_MEMORY:-8G}"
 DFVM_CPUS="${DFVM_CPUS:-4}"
 DFVM_DISK_SIZE="${DFVM_DISK_SIZE:-40G}"   # base image disk size (build-base only)
 DFVM_SWAP_SIZE="${DFVM_SWAP_SIZE:-4G}"
+# How long a guest may take to power off before its QEMU is killed (seconds).
+DFVM_STOP_TIMEOUT="${DFVM_STOP_TIMEOUT:-120}"
+if ! [[ "$DFVM_STOP_TIMEOUT" =~ ^[0-9]+$ ]]; then
+    echo "error: DFVM_STOP_TIMEOUT must be a number of seconds, not '${DFVM_STOP_TIMEOUT}'" >&2
+    exit 1
+fi
 
 # Installer download (bzip2-compressed ISO). Leave unset to derive per-version
 # via dfvm_download_url(); set explicitly to override the mirror/URL entirely.
