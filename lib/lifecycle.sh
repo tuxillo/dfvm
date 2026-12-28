@@ -136,7 +136,9 @@ _check_forward_ports_free() {
 # Boot the clone daemonized with SSH forwarded to $1, plus any project port
 # forwards in $2 (a ",hostfwd=..." string from _forward_hostfwd_args, passed
 # explicitly rather than via a dynamically-scoped global so the coupling is
-# visible). virtio-scsi disk (lun0) + swap (lun1), exactly as go-synth start-vm.sh.
+# visible). SSH is forwarded on loopback only: the base image accepts root with a
+# well-known password, so the port must not be reachable from the network. Project
+# forwards listen on every interface. virtio-scsi disk (lun0) + swap (lun1), exactly as go-synth start-vm.sh.
 _boot_daemonized() {
     local port="$1" fwd="${2:-}"
     if [ ! -f "$VM_SWAP" ]; then
@@ -154,7 +156,7 @@ _boot_daemonized() {
         -drive file="${VM_SWAP}",if=none,format=qcow2,cache=none,id=swapscsi \
         -device scsi-hd,drive=swapscsi,bus=scsi0.0,lun=1 \
         -net nic,model=virtio \
-        -net user,hostfwd=tcp::"${port}"-:22"${fwd}" \
+        -net user,hostfwd=tcp:127.0.0.1:"${port}"-:22"${fwd}" \
         -daemonize \
         -pidfile "${VM_PID_FILE}" \
         -display none 9>&- || return 1

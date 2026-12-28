@@ -99,6 +99,10 @@ The config is a subset of TOML: strings (`"..."` with escapes, or literal `'...'
 bare numbers, arrays for `forward_ports` and `exclude`, and the `[tests]` and
 `[vms.NAME]` tables. Anything else is reported as an error, never ignored.
 
+The SSH port listens on `127.0.0.1` only, because the base image's root password is
+the well-known `root`. `forward_ports` listen on every host interface, so forward
+the guest's port 22 there only if other machines should be able to log in.
+
 If the provision hook fails, the VM is left running so you can inspect it; fix the
 hook and run `dfvm up` again to retry.
 

@@ -2,6 +2,7 @@
 # Stub QEMU. With -daemonize it leaves a process behind whose command line looks
 # like the real one (dfvm identifies its VMs by it); otherwise it "powers off".
 [ -n "${STUB_VM_CHILD:-}" ] && { trap 'kill "$s"; exit 0' TERM; sleep 600 & s=$!; wait; exit 0; }
+echo "qemu $*" >> "$STUB_LOG"
 prev="" pidfile="" daemonize=0
 for a in "$@"; do
     [ "$prev" = "-pidfile" ] && pidfile="$a"

@@ -12,7 +12,8 @@ swap_size     = "4G"
                                 # a non-zero value pins that exact port (give each
                                 # VM its own when a project declares several)
 
-# Networking is QEMU usermode (SLIRP): SSH is always forwarded automatically. A
+# Networking is QEMU usermode (SLIRP): SSH is always forwarded automatically, on
+# 127.0.0.1 only. forward_ports are reachable from other machines too. A
 # guest service port is reachable from the host only if listed here as a
 # "HOST:GUEST" TCP pair, forwarded at boot. Pick a fixed host port per project so
 # concurrent VMs don't collide.

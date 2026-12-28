@@ -27,8 +27,9 @@ COW restore loop. See the conversation history that produced this repo.
 - **QEMU usermode (SLIRP) networking**, no bridge/tap. Needs no root or host
   network setup, and per-VM host-port forwarding is what lets many project VMs
   run at once (the auto-allocated SSH port rides on this). SSH is always
-  forwarded; other guest ports are reached from the host only via
-  `forward_ports` in `.dfvm.toml` (expanded into `hostfwd` clauses at boot).
+  forwarded, on `127.0.0.1` only (the base image has a well-known root password);
+  other guest ports are reached only via `forward_ports` in `.dfvm.toml` (expanded
+  into `hostfwd` clauses at boot), which listen on every host interface.
   Tradeoffs: no VM-to-VM connectivity, host→guest only on forwarded ports.
 - **One or many VMs per project.** A project is a single VM by default; it may
   declare additional VMs in `[vms.NAME]` tables, each an independent COW clone

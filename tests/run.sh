@@ -62,6 +62,8 @@ run status;           check "status sees the VM" says "RUNNING"
 run list;             check "list sees the VM" says "running"
 run test unit;        check "test passes" ok
 check "test ran the command" logged "stdin: go test"
+check "SSH is forwarded on loopback only" logged "hostfwd=tcp:127.0.0.1:"
+check "...and nowhere else" unlogged "hostfwd=tcp::"
 run restore;          check "restore works" ok
 run up;               check "up after restore" ok
 run down;             check "down works" ok
