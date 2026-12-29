@@ -59,6 +59,8 @@ ENVIRONMENT OVERRIDES:
   DFVM_DATA_DIR (cache location; default ~/.local/share/dfvm),
   DFVM_BOOT_TIMEOUT, DFVM_STOP_TIMEOUT (seconds a guest may take to answer over
   SSH after boot, and to power off; default 120 each),
+  DFVM_INSTALL_TIMEOUT (seconds each install phase of build-base may take;
+  default 3600),
   DFVM_DOWNLOAD_URL (pin a release ISO URL), DFVM_SNAPSHOT_BASE_URL (snapshot dir)
 
 See docs/DESIGN.md for the full architecture.

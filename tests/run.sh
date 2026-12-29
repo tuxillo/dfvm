@@ -307,6 +307,52 @@ if ( PATH="$REAL_PATH"; command -v curl && command -v bzip2 ) >/dev/null; then
     fetch none.txt optional nope.bz2; check "missing ISO is a failed download" says "Download failed"
 else SKIP=$((SKIP + 1)); echo "skip - ISO download tests (no curl or bzip2)"; fi
 
+# --- snapshot channel: development builds only ------------------------------
+new channel
+iso() { echo "<a href=\"DragonFly-x86_64-$1.iso.bz2\">DragonFly-x86_64-$1.iso.bz2</a> 2026"; }
+picks() { STUB_LISTING="$1" run build-base --snapshot; }
+picks "$(iso 20270102-REL-v6.6.0-3-gaaaaaaaaaa; iso 20270101-DEV-v6.7.0-200-gbbbbbbbbbb
+         iso 20270101-DEV-v6.7.0-1000-gcccccccccc; iso 20261231-DEV-v6.7.0-1001-gdddddddddd
+         iso 20270103-REL-v6.8.0rc1-9-geeeeeeeeee)"
+check "--snapshot takes the newest DEV build, not a newer REL one" says "snapshot      : 20270101-DEV-v6.7.0-1000-gcccccccccc"
+picks "$(iso 20270102-REL-v6.6.0-3-gaaaaaaaaaa)"
+check "no DEV build is an error" fails
+check "...which says so" says "could not find a DEV snapshot ISO"
+picks "$(for i in $(seq 900); do iso "20270101-DEV-v6.7.0-$i-gaaaaaaaaaa"; done)"
+check "a long listing works" says "snapshot      : 20270101-DEV-v6.7.0-900-gaaaaaaaaaa"
+
+# --- install phases: a failure ends the build, it does not hang -------------
+new phase
+: > "$T/disk"; : > "$T/iso"
+phase() {   # phase N CONSOLE [VAR=VALUE...]: run-phase.sh with a guest printing CONSOLE
+    local n="$1" con="$2"; shift 2
+    OUT="$(env VM_DISK="$T/disk" VM_IMAGE="$T/iso" VM_DISK_SIZE=1M TMPDIR="$T" STUB_CONSOLE="$con" "$@" \
+        "${ROOT}/lib/installer/run-phase.sh" "$n" "$T/iso" 2>&1 </dev/null)"; RC=$?
+}
+for n in 1 2; do
+    phase $n "+ x\r\nDONE WITH PHASE $n.\r\n"; check "phase $n: done" ok
+    phase $n "+ x\r\nnope\r\nPHASE $n FAILED (exit status 1).\r\n"; check "phase $n: a failed command is an error" fails
+    check "...which says so" says "A command in the install script failed"
+    phase $n "login: "; check "phase $n: power-off without the marker is an error" says "never reached"
+    t=$SECONDS; phase $n "panic\r\n" STUB_HANG=1 VM_TIMEOUT=1; check "phase $n: a hung guest is an error" fails
+    check "...which says so" says "still running after 1 seconds"
+    check "...in time" [ $((SECONDS - t)) -lt 10 ]
+done
+phase 2 "DONE WITH PHASE 2.\r\n" STUB_HANG=1 VM_TIMEOUT=1; check "done, but never powers off: an error" fails
+DFVM_INSTALL_TIMEOUT=1h run status; check "a bad DFVM_INSTALL_TIMEOUT is an error" fails
+
+# The guest scripts, with nothing but these stubs in PATH: the first command fails.
+mkdir "$T/bin"
+for c in fdisk ed;        do printf '#!/bin/sh\nexit 7\n' > "$T/bin/$c"; done
+for c in sleep sync; do printf '#!/bin/sh\n' > "$T/bin/$c"; done
+printf '#!/bin/sh\necho powered off\n' > "$T/bin/poweroff"; chmod +x "$T/bin"/*
+for s in phase1-install phase2-update; do
+    sed "s|/sbin/poweroff|poweroff|" "${ROOT}/lib/installer/$s.sh" > "$T/$s.sh"
+    OUT="$(PATH="$T/bin" /bin/sh "$T/$s.sh" 2>&1)"; RC=$?
+    check "$s: a failing command is reported" says "FAILED (exit status 7)."
+    check "...and the guest powers off" says "powered off"
+done
+
 # --- config parser (9) -----------------------------------------------------
 new parser
 parse() {   # parse EXPR: load stdin as config, print EXPR (evaluated)

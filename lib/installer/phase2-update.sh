@@ -20,6 +20,20 @@
 
 set -ex
 
+# If any step fails, say so and power off. Otherwise the guest would carry on to a
+# login prompt, with run-phase.sh waiting for it on the host.
+failed() {
+    rc=$?
+    set +ex
+    echo ""
+    echo "PHASE 2 FAILED (exit status ${rc})."
+    sync
+    sleep 2
+    /sbin/poweroff   # PATH may not be set yet
+    sleep 86400
+}
+trap failed EXIT
+
 echo "============================================"
 echo "Phase 2: Package Updates Starting"
 echo "============================================"
@@ -86,6 +100,7 @@ echo "============================================"
 echo "Packages installed:"
 pkg info | grep -E '^(go|bash|git|rsync|curl|wget|doas)-' || true
 echo ""
+trap - EXIT
 echo "DONE WITH PHASE 2."
 sync
 echo "Shutting down; base image build is complete..."

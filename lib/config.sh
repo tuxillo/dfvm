@@ -34,7 +34,9 @@ DFVM_SWAP_SIZE="${DFVM_SWAP_SIZE:-4G}"
 # its QEMU is killed (seconds).
 DFVM_BOOT_TIMEOUT="${DFVM_BOOT_TIMEOUT:-120}"
 DFVM_STOP_TIMEOUT="${DFVM_STOP_TIMEOUT:-120}"
-for _v in DFVM_BOOT_TIMEOUT DFVM_STOP_TIMEOUT; do
+# How long each of build-base's two install phases may take (seconds; 0: no limit).
+DFVM_INSTALL_TIMEOUT="${DFVM_INSTALL_TIMEOUT:-3600}"
+for _v in DFVM_BOOT_TIMEOUT DFVM_STOP_TIMEOUT DFVM_INSTALL_TIMEOUT; do
     if ! [[ "${!_v}" =~ ^[0-9]+$ ]]; then
         echo "error: ${_v} must be a number of seconds, not '${!_v}'" >&2
         exit 1
@@ -79,14 +81,17 @@ dfvm_download_url() {
 
 # Resolve the newest snapshot installer ISO by listing DFVM_SNAPSHOT_BASE_URL.
 # Snapshot filenames are DragonFly-x86_64-<YYYYMMDD>-<TAG>-v<ver>-<rev>-g<hash>.iso.bz2;
-# pick the highest build date, tie-broken by git revision count. Echoes the bare
-# filename; returns nonzero if the listing can't be fetched or none match (the
-# trailing `grep .` turns "empty result" into a failure exit).
+# <TAG> is DEV for the development branch and REL for a release branch, whose builds
+# are in the same directory. Pick the DEV build with the highest date, tie-broken by
+# git revision count. Echoes the bare filename; returns nonzero if the listing can't
+# be fetched or none match (the trailing `grep .` turns "empty result" into a failure
+# exit). Not `head -n1`: it may exit before `sort` has written everything, and with
+# pipefail the resulting SIGPIPE would fail the lookup.
 dfvm_snapshot_latest_filename() {
     curl -fsSL --max-time 60 "${DFVM_SNAPSHOT_BASE_URL}/" 2>/dev/null \
-        | grep -oE 'DragonFly-x86_64-[0-9]{8}-[A-Z]+-v[0-9.]+-[0-9]+-g[0-9a-f]+\.iso\.bz2' \
+        | grep -oE 'DragonFly-x86_64-[0-9]{8}-DEV-v[0-9.]+-[0-9]+-g[0-9a-f]+\.iso\.bz2' \
         | sort -t- -k3,3r -k6,6nr \
-        | head -n1 \
+        | sed -n 1p \
         | grep .
 }
 

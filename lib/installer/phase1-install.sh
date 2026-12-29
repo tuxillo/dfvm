@@ -21,6 +21,20 @@
 
 set -ex
 
+# If any step fails, say so and power off. Otherwise the guest would carry on to a
+# login prompt, with run-phase.sh waiting for it on the host.
+failed() {
+    rc=$?
+    set +ex
+    echo ""
+    echo "PHASE 1 FAILED (exit status ${rc})."
+    sync
+    sleep 2
+    poweroff
+    sleep 86400
+}
+trap failed EXIT
+
 echo "============================================"
 echo "Phase 1: Automated OS Installation Starting"
 echo "============================================"
@@ -151,6 +165,7 @@ echo ""
 echo "============================================"
 echo "Phase 1: Installation Complete!"
 echo "============================================"
+trap - EXIT
 echo "DONE WITH PHASE 1."
 sync
 echo "Shutting down to proceed to Phase 2..."

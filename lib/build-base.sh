@@ -84,10 +84,10 @@ cmd_build_base() {
         # re-run of the same snapshot reuses the download) while the base keeps
         # the rolling "snapshot" alias.
         version="snapshot"
-        echo "Resolving latest DragonFlyBSD snapshot..."
+        echo "Resolving latest DragonFlyBSD DEV snapshot..."
         local fn
         if ! fn="$(dfvm_snapshot_latest_filename)"; then
-            echo "error: could not resolve a snapshot ISO from:" >&2
+            echo "error: could not find a DEV snapshot ISO in:" >&2
             echo "       ${DFVM_SNAPSHOT_BASE_URL}/" >&2
             return 1
         fi
@@ -160,6 +160,7 @@ cmd_build_base() {
     export VM_MEMORY="$DFVM_MEMORY"
     export VM_CPUS="$DFVM_CPUS"
     export VM_DISK_SIZE="$DFVM_DISK_SIZE"
+    export VM_TIMEOUT="$DFVM_INSTALL_TIMEOUT"
 
     # --- Phase 1: OS installation -------------------------------------------
     echo

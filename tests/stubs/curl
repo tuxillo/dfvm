@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Stub curl. Serves an md5.txt; every download fails.
+# Stub curl. Serves an md5.txt and $STUB_LISTING as the snapshot directory; every
+# download fails.
 echo "curl $*" >> "$STUB_LOG"
 case "$*" in *md5.txt) echo "MD5 (dfly-x86_64-6.4.2_REL.iso.bz2) = 00000000000000000000000000000000"; exit 0 ;; esac
+case "$*" in */assets/releases/) [ -n "${STUB_LISTING:-}" ] && { echo "$STUB_LISTING"; exit 0; } ;; esac
 exit 22

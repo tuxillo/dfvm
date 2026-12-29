@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Stub QEMU. With -daemonize it leaves a process behind whose command line looks
-# like the real one (dfvm identifies its VMs by it); otherwise it "powers off".
+# like the real one (dfvm identifies its VMs by it); otherwise it prints
+# $STUB_CONSOLE and "powers off", or with STUB_HANG never does.
 [ -n "${STUB_VM_CHILD:-}" ] && { trap 'kill "$s"; exit 0' TERM; sleep 600 & s=$!; wait; exit 0; }
 echo "qemu $*" >> "$STUB_LOG"
 prev="" pidfile="" daemonize=0
@@ -9,7 +10,11 @@ for a in "$@"; do
     [ "$a" = "-daemonize" ] && daemonize=1
     prev="$a"
 done
-[ "$daemonize" -eq 1 ] || exit 0
+if [ "$daemonize" -eq 0 ]; then
+    printf '%b' "${STUB_CONSOLE:-}"
+    [ -z "${STUB_HANG:-}" ] || exec sleep 20
+    exit 0
+fi
 # STUB_QEMU_FAIL: "port" = the SSH port is taken, on the first boot only; "ports" =
 # on every boot; anything else = fail with that message.
 rule="$(grep -o 'tcp:127[^, ]*' <<< "$*")"

@@ -51,7 +51,8 @@ version-derivable URL on the mirror and is verified against the mirror's
 `md5.txt`; that catches a damaged download, but not a compromised mirror. (With a
 custom `DFVM_DOWNLOAD_URL`, a missing `md5.txt` is only a warning.) A **snapshot**
 (`--snapshot`) is the newest DEV build; its filename embeds a date + git revision,
-so the exact ISO is discovered by listing the snapshot directory, verified against
+so the exact ISO is discovered by listing the snapshot directory (which also holds
+release-branch builds, marked REL; those are skipped), verified against
 its published `.sha256`, and cached under the rolling `snapshot` alias
 (`dfly-snapshot-base.qcow2`, with `dfly-snapshot.buildid` recording the resolved
 build). Everything downstream is identical — phases 1+2 don't care which channel
@@ -69,6 +70,11 @@ the base. It becomes the per-project `provision.sh` hook (Layer 2).
 The PFI mechanism (boot a CD whose script auto-runs, then `poweroff`) is
 orchestrated by `run-phase.sh` + `make-phase-iso.sh` — port these verbatim; they
 encode the golang/build console/boot incantations that are known to work.
+
+A phase counts as done only if its script printed `DONE WITH PHASE N.`. If a command
+in it fails, the script prints `PHASE N FAILED` and powers off, and `build-base`
+stops with an error. A guest that hangs or panics is stopped after
+`DFVM_INSTALL_TIMEOUT` seconds (3600 per phase).
 
 ### Layer 2 — per-project ephemeral VM
 

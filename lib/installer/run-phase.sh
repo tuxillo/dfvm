@@ -16,6 +16,7 @@
 #   VM_IMAGE       installer ISO (decompressed)
 #   VM_MEMORY      e.g. 8G        VM_CPUS   e.g. 4
 #   VM_DISK_SIZE   e.g. 40G       (phase 1 only)
+#   VM_TIMEOUT     seconds the phase may take before the VM is stopped (0: no limit)
 #
 # Usage:
 #   run-phase.sh <phase-number> <phase-iso>
@@ -41,6 +42,7 @@ PHASE_ISO="$2"
 VM_MEMORY="${VM_MEMORY:-8G}"
 VM_CPUS="${VM_CPUS:-4}"
 VM_DISK_SIZE="${VM_DISK_SIZE:-40G}"
+VM_TIMEOUT="${VM_TIMEOUT:-3600}"
 
 # Validate inputs
 if [ ! -f "${PHASE_ISO}" ]; then
@@ -131,6 +133,10 @@ echo "----------------------------------------"
 # alone is NOT proof of success: a guest that panics at mountroot (or is killed)
 # can still exit 0, which previously promoted an empty/broken disk to a base image.
 PHASE_LOG="$(mktemp "${TMPDIR:-/tmp}/dfly-phase${PHASE}.XXXXXX")"
+# A guest that panics or hangs never powers off, so limit the time it gets.
+# --foreground leaves QEMU in our process group, where it can use the terminal and
+# gets the Ctrl-C.
+LIMIT=(timeout --foreground "${VM_TIMEOUT}")
 set +e
 if [ "${PHASE}" = "1" ]; then
     # Phase 1: escape to the loader prompt (menu item 9), force the serial console,
@@ -140,11 +146,11 @@ if [ "${PHASE}" = "1" ]; then
     # every version, so setting it explicitly is correct for releases too.
     (sleep 1; echo 9; echo "set console=comconsole"; \
         echo "set vfs.root.mountfrom=cd9660:cd0"; echo boot) | \
-        "${QEMU_CMD}" "${QEMU_ARGS[@]}" 2>&1 | tee "${PHASE_LOG}"
+        "${LIMIT[@]}" "${QEMU_CMD}" "${QEMU_ARGS[@]}" 2>&1 | tee "${PHASE_LOG}"
     EXIT_CODE=${PIPESTATUS[1]}
 else
     # Phase 2: Just boot normally.
-    "${QEMU_CMD}" "${QEMU_ARGS[@]}" 2>&1 | tee "${PHASE_LOG}"
+    "${LIMIT[@]}" "${QEMU_CMD}" "${QEMU_ARGS[@]}" 2>&1 | tee "${PHASE_LOG}"
     EXIT_CODE=${PIPESTATUS[0]}
 fi
 set -e
@@ -153,7 +159,8 @@ echo "----------------------------------------"
 echo ""
 
 # The phase guest scripts echo "DONE WITH PHASE N." just before poweroff; require
-# that marker on the console in addition to a clean exit.
+# that marker on the console in addition to a clean exit. If a step fails they echo
+# "PHASE N FAILED" and power off too.
 if [ "${EXIT_CODE}" -eq 0 ] && grep -q "DONE WITH PHASE ${PHASE}\." "${PHASE_LOG}"; then
     echo "✓ Phase ${PHASE} completed successfully"
     rm -f "${PHASE_LOG}"
@@ -161,6 +168,13 @@ else
     echo "✗ Phase ${PHASE} did not complete" >&2
     if grep -q "DONE WITH PHASE ${PHASE}\." "${PHASE_LOG}"; then
         echo "  QEMU exited non-zero (${EXIT_CODE}) after the completion marker." >&2
+    elif grep -q "^PHASE ${PHASE} FAILED" "${PHASE_LOG}"; then
+        echo "  A command in the install script failed: it is the last one shown above" >&2
+        echo "  the line 'PHASE ${PHASE} FAILED'." >&2
+    elif [ "${EXIT_CODE}" -eq 124 ]; then
+        echo "  It was still running after ${VM_TIMEOUT} seconds, so the VM was stopped." >&2
+        echo "  The guest probably panicked or hung. If it was only slow, set" >&2
+        echo "  DFVM_INSTALL_TIMEOUT to more seconds." >&2
     else
         echo "  The guest never reached the phase-${PHASE} completion marker —" >&2
         echo "  it likely panicked or hung (QEMU exit ${EXIT_CODE})." >&2
