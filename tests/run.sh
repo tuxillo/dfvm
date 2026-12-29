@@ -160,6 +160,76 @@ for c in "kernel" "kernel a b"; do
     run $c;           check "'$c' is an error" fails
 done
 
+# --- run -------------------------------------------------------------------
+new run
+printf 'image_version = "6.4.2"\n[tests]\nt = "true"\np = "stub: panic"\n' > "$P/.dfvm.toml"
+run run t;            check "run needs a provisioned VM" says "run 'dfvm up' first"
+run up; up_pid="$(cat "$VM/vm.pid")"
+R="$P/.dfvm/results"; last() { ls -d "$R"/*/ | tail -n1; }
+run run t;            check "run: PASS" says "run 1: PASS after"
+check "...is a success" ok
+check "...and saves the output" exists "$(last)run-1.out"
+check "...the console" grep -q "Escape to loader" "$(last)run-1.console"
+check "...and the summary" grep -q "total: 1 of 1 PASS" "$(last)summary.txt"
+check "...out of the way of git" grep -qx '\*' "$R/.gitignore"
+check "...with a disk of its own" logged "run/disk.qcow2"
+run run --times 2 -- stub: fail; check "run: FAIL" says "run 2: FAIL after"
+check "...with the exit status" says "(exit status 3)"
+check "...is a failure" fails
+check "...and saves the output" grep -qx output "$(last)run-2.out"
+run run p;            check "run: PANIC, with the message" says "s (panic: stubbed)"
+check "...and what the debugger says" grep -q "panic() at panic+0x1" "$(last)run-1.console"
+check "...to every question" grep -q "show tokens" "$(last)run-1.console"
+run run -- stub: fault; check "run: PANIC for a fault without that word" says "(Fatal user address access from kernel mode"
+run run -- stub: late; check "run: PANIC right after the command's end" says "PANIC after"
+run run -- stub: reboot; check "run: REBOOT" says "REBOOT after"
+run run -- stub: gone; check "run: GONE" says "GONE after"
+run run -- stub: lost; check "run: a broken connection to a VM that answers" says "(exit status 255)"
+run run --timeout 1 -- stub: hang; check "run: HANG" says "HANG after"
+check "...and what the debugger says" grep -q "panic() at panic+0x1" "$(last)run-1.console"
+run run --timeout 1 -- stub: slow; check "run: TIMEOUT" says "TIMEOUT after"
+check "...and what the debugger says" grep -q "panic() at panic+0x1" "$(last)run-1.console"
+DFVM_BOOT_TIMEOUT=1 STUB_SSH_DOWN=1 run run --times 2 t; check "a VM that doesn't come up is a result: HANG" says "2 of 2 HANG"
+check "...which says when" says "run 1: HANG before the test"
+STUB_BOOT='panic: no root\r\ndb> ' STUB_SSH_DOWN=1 run run t; check "...or PANIC" says "PANIC before the test (panic: no root)"
+STUB_QEMU_FAIL="no kvm" run run t; check "a QEMU that doesn't start is not a result" silent "run 1:"
+check "...but an error" says "qemu: no kvm"
+check "the VM of 'up' is still the same" eq "$(cat "$VM/vm.pid")" "$up_pid"
+check "...and no other VM is left" gone "$VM/run/vm.pid"
+: > "$STUB_LOG"; run run -- ls -h -n --all --help; check "the command keeps its options" logged "stdin: ls -h -n --all --help"
+for c in "run" "run nope" "run t x" "run --times 0 t" "run --times" "run --kernel /nonexistent t" "run --tiems 2 t" "run --"; do
+    # shellcheck disable=SC2086
+    run $c;           check "'$c' is an error" fails
+done
+mkkernel "$T/k" one; export STUB_BOOTFILE=/boot/kernel.dfvm/kernel; : > "$STUB_LOG"
+run run --kernel "$T/k" --times 2 t; check "run --kernel works" says "2 of 2 PASS"
+run run --kernel "$T/k" t; check "...and installs a kernel once" eq "$(grep -c '^tar: ./kernel' "$STUB_LOG")" 1
+mkkernel "$T/k" two; run run --kernel "$T/k" t; check "...but another one anew" eq "$(grep -c '^tar: ./kernel' "$STUB_LOG")" 2
+unset STUB_BOOTFILE
+run run --kernel "$T/k" t; check "a VM that runs another kernel is an error" says "is running /boot/kernel/kernel"
+
+: > "$STUB_LOG"
+( cd "$P" && exec "${ROOT}/bin/dfvm" run -- stub: slow >"$T/first" 2>&1 </dev/null ) & first=$!
+for _ in $(seq 100); do logged "stdin: stub: slow" && break; sleep 0.1; done
+run_pid="$(cat "$VM/run/vm.pid")"
+run run t;            check "a second run at the same time is refused" says "already in progress"
+check "...and leaves the first one's VM alone" alive "$run_pid"
+kill "$first"; wait "$first"; check "an interrupted run says so" eq "$?" 130
+check "...and stops its VM" eq "$(kill -0 "$run_pid" 2>/dev/null; echo $?)" 1
+check "...but not the one of 'up'" alive "$up_pid"
+( cd "$P" && exec "${ROOT}/bin/dfvm" run -- stub: slow >"$T/first" 2>&1 </dev/null ) & first=$!
+for _ in $(seq 100); do [ -s "$VM/run/vm.pid" ] && break; sleep 0.1; done; run_pid="$(cat "$VM/run/vm.pid")"
+pkill -9 -P "$first"; kill -9 "$first"; wait "$first" 2>/dev/null; sleep 1
+run destroy --yes;    check "destroy also stops what a killed run left" eq "$(kill -0 "$run_pid" 2>/dev/null; echo "$?$RC")" 10
+
+new runall            # --all: a VM's end must not reach into the next one
+printf 'image_version = "6.4.2"\n[tests]\nt = "true"\n[vms.a]\n[vms.b]\n' > "$P/.dfvm.toml"
+VMA="${VM%/*}/a"; VMB="${VM%/*}/b"
+run up --all; b_pid="$(cat "$VMB/vm.pid")"; rm "$VMB/provisioned.qcow2"
+run run --all --kernel /nonexistent t
+check "a run that fails for one VM leaves the next one's alone" alive "$b_pid"
+run run --vm a t;     check "run works with several VMs" says "1 of 1 PASS"
+
 new nonascii $'d\xc3\xa4ta'
 LC_ALL=C run up; LC_ALL=C run status; check "a VM is recognized in a directory that isn't ASCII" says "RUNNING"
 

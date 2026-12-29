@@ -440,7 +440,7 @@ _reject_late_selectors() {
 _check_args() {
     local fn="$1" a n=0; shift
     # Everything is the remote command, or typed on the console.
-    case "$fn" in cmd_ssh|cmd_console|cmd_kernel) return 0 ;; esac
+    case "$fn" in cmd_ssh|cmd_console|cmd_kernel|cmd_run) return 0 ;; esac
     for a in "$@"; do
         case "${fn}:${a}" in
             cmd_down:-f|cmd_down:--force) continue ;;
@@ -506,10 +506,11 @@ run_project_cmd() {
     local fn="$1"; shift
     load_project_config || return 1
     _parse_selector "$@" || return 1
-    # `ssh` and `console` pass their trailing args on to the guest, so -n/--all there are
-    # the remote command's, not ours; every other command rejects a misplaced selector.
+    # `ssh`, `run` and `console` pass their trailing args on to the guest, so -n/--all
+    # there are the remote command's, not ours; every other command rejects a misplaced
+    # selector.
     case "$fn" in
-        cmd_ssh|cmd_console) : ;;
+        cmd_ssh|cmd_run|cmd_console) : ;;
         *) _reject_late_selectors "${SEL_REST[@]}" || return 1 ;;
     esac
     _check_args "$fn" "${SEL_REST[@]}" || return 1
@@ -907,6 +908,7 @@ cmd_destroy() {
         esac
     fi
     _stop_vm 1 || return 1   # about to delete the clone; skip the graceful poweroff
+    ( _select_run_vm; _stop_vm 1 ) || return 1      # a `dfvm run` has its VM in there
     # Safety: only ever remove this project's VM dir, never the shared base.
     echo "Destroying VM clone: ${VM_HOME}"
     rm -rf "$VM_HOME" || return 1
