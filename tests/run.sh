@@ -56,6 +56,14 @@ gone()   { [ ! -e "$1" ]; }
 alive()  { kill -0 "$1" 2>/dev/null; }
 eq()     { [ "$1" = "$2" ] || { echo "       got <$1>, want <$2>"; false; }; }
 
+tty_run() {   # tty_run INPUT COMMAND: run it on a terminal of its own, typing INPUT after 2 seconds
+    local in="$1" cmd="$2"
+    if script --version 2>/dev/null | grep -q util-linux
+    then { sleep 2; printf '%b' "$in"; sleep 2; } | script -qec "$cmd" /dev/null
+    else { sleep 2; printf '%b' "$in"; sleep 2; } | script -q /dev/null /bin/sh -c "$cmd"
+    fi 2>&1 | tr -d '\r'
+}
+
 # --- lifecycle -------------------------------------------------------------
 new basic
 run up;               check "up clones, provisions and boots" ok
@@ -98,6 +106,9 @@ echo $$ > "$VM/vm.pid.other"; mv "$VM/vm.pid" "$VM/vm.pid.real"; mv "$VM/vm.pid.
 run status;           check "another process with the PID in the file is not the VM" says "stopped"
 mv "$VM/vm.pid.real" "$VM/vm.pid"
 run destroy --yes
+
+new nonascii $'d\xc3\xa4ta'
+LC_ALL=C run up; LC_ALL=C run status; check "a VM is recognized in a directory that isn't ASCII" says "RUNNING"
 
 # 3: a failing step must fail the command
 new syncfail
@@ -279,8 +290,9 @@ done
 run destroy --help;   check "--help shows usage" says "USAGE:"
 run destroy --dry-run; check "unknown flag is an error" fails
 if command -v script >/dev/null; then
-    OUT="$(cd "$P" && echo n | script -qec "'${ROOT}/bin/dfvm' destroy" /dev/null 2>&1)"
-    check "destroy asks on a terminal; 'n' keeps the VM" exists "$VM/disk.qcow2"
+    OUT="$(cd "$P" && tty_run 'n\r' "'${ROOT}/bin/dfvm' destroy")"
+    check "destroy asks on a terminal" says "Destroy VM"
+    check "...'n' keeps the VM" exists "$VM/disk.qcow2"
 fi
 run destroy;          check "destroy without a terminal does not ask" gone "$VM"
 

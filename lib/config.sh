@@ -111,16 +111,21 @@ dfvm_not_released() {
 # True if the pidfile $1 names a live process that really is the QEMU we started
 # with that pidfile. A pidfile outlives a host crash or reboot, after which its
 # PID may belong to an unrelated process, so "the PID is alive" is not enough:
-# the process must also carry our own `-pidfile <path>` on its command line. It is
-# read with ps, as /proc has only the program name of a long one on DragonFlyBSD.
+# the process must also carry our own `-pidfile <path>` on its command line.
+#
+# /proc has that as it is; but on DragonFlyBSD, if it is long, only the program's name.
+# Then ask ps, in a locale that keeps it from escaping letters that aren't ASCII. (No
+# `kill -0` first: a process under DragonFlyBSD's timeout(1) can't signal one outside.)
 _pidfile_is_vm() {
     local pidfile="$1" pid args
     [ -f "$pidfile" ] || return 1
     pid="$(cat "$pidfile" 2>/dev/null)" || return 1
     [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
-    kill -0 "$pid" 2>/dev/null || return 1
-    args="$(ps -ww -o args= -p "$pid" 2>/dev/null)" || return 1
-    [[ "$args" == *" -pidfile "* ]] || return 1
+    args="$({ tr '\0' ' ' < "/proc/${pid}/cmdline"; } 2>/dev/null)" || args=""
+    if [[ "$args" != *" -pidfile "* ]]; then
+        args="$(LC_ALL=en_US.UTF-8 ps -ww -o args= -p "$pid" 2>/dev/null)" || return 1
+        [[ "$args" == *" -pidfile "* ]] || return 1
+    fi
     # The path may have spaces in it: it ends at the next option that
     # _boot_daemonized passes.
     args="${args#* -pidfile }"; args="${args%% -display none*}"
