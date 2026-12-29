@@ -26,7 +26,8 @@ USAGE:
 
 ONE-TIME (per machine):
   build-base [--version V]   Fetch release ISO + unattended install -> shared base
-                             (default version from DFVM_VERSION)
+                             (default version from DFVM_VERSION). For a release
+                             candidate, give its version: X.Y.0rcN
   build-base --snapshot      Build from the latest DragonFlyBSD DEV snapshot
                              (rolling base; consume with image_version="snapshot")
                              Add --force to rebuild an existing base image.

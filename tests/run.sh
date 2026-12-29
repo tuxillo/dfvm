@@ -321,6 +321,35 @@ check "...which says so" says "could not find a DEV snapshot ISO"
 picks "$(for i in $(seq 900); do iso "20270101-DEV-v6.7.0-$i-gaaaaaaaaaa"; done)"
 check "a long listing works" says "snapshot      : 20270101-DEV-v6.7.0-900-gaaaaaaaaaa"
 
+# --- release candidates: a version the mirror doesn't have --------------------
+new rc
+list="$(iso 20270101-REL-v7.0.0rc1-9-gaaaaaaaaaa; iso 20270101-REL-v7.0.0rc1-10-gbbbbbbbbbb
+        iso 20261231-REL-v7.0.0rc1-11-gcccccccccc; iso 20270102-REL-v7.0.0rc2-1-gdddddddddd
+        iso 20270103-DEV-v7.0.0rc1-1-geeeeeeeeee; iso 20270104-REL-v7.0.0rc10-1-gffffffffff)"
+rel() { : > "$STUB_LOG"; STUB_LISTING="$list" run build-base --version "$@"; }
+rel 7.0.0rc1;         check "a version not on the mirror: its newest release-branch build" says "snapshot      : 20270101-REL-v7.0.0rc1-10-gbbbbbbbbbb"
+check "...for a base with that version's name" says "images/dfly-7.0.0rc1-base.qcow2"
+rel 7.0.0rc2;         check "...works for any version" says "snapshot      : 20270102-REL-v7.0.0rc2-1-gdddddddddd"
+for v in 7.0.0 7.0.0rc 7.0x0rc1 9.9.9; do
+    rel $v;           check "--version $v matches nothing: an error" says "found no DragonFlyBSD $v"
+done
+rm "$BASE"; rel 6.4.2; check "a release comes from the mirror" unlogged "assets/releases"
+STUB_NO_MD5=1 rel 7.0.0rc1; check "mirror unreachable: no guessing" unlogged "assets/releases"
+DFVM_DOWNLOAD_URL=http://x/y.iso.bz2 rel 7.0.0rc1; check "DFVM_DOWNLOAD_URL wins" unlogged "assets/releases"
+if [ -e /dev/kvm ]; then
+    rel 7.0.0rc1;     check "its .sha256 is looked up" logged "20270101-REL-v7.0.0rc1-10-gbbbbbbbbbb.iso.bz2.sha256"
+    # Whole builds, from cached ISOs.
+    mkdir -p "$T/bin" "$DFVM_DATA_DIR/cache"; printf '#!/bin/sh\n' > "$T/bin/sleep"; chmod +x "$T/bin/sleep"
+    : > "$DFVM_DATA_DIR/cache/dfly-snapshot-20270101-REL-v7.0.0rc1-10-gbbbbbbbbbb.iso"
+    export STUB_CONSOLE="DONE WITH PHASE 1.\nDONE WITH PHASE 2.\n"
+    PATH="$T/bin:$PATH" DFVM_DISK_SIZE=1M rel 7.0.0rc1; check "a release candidate builds" ok
+    check "...and its build is recorded" grep -qx 20270101-REL-v7.0.0rc1-10-gbbbbbbbbbb "$DFVM_DATA_DIR/images/dfly-7.0.0rc1.buildid"
+    : > "$DFVM_DATA_DIR/cache/dfly-7.0.0rc1.iso"
+    PATH="$T/bin:$PATH" DFVM_DISK_SIZE=1M rel 7.0.0rc1 --force; check "a cached release ISO is used as is" unlogged curl
+    check "...and the old build record goes" gone "$DFVM_DATA_DIR/images/dfly-7.0.0rc1.buildid"
+    unset STUB_CONSOLE
+fi
+
 # --- install phases: a failure ends the build, it does not hang -------------
 new phase
 : > "$T/disk"; : > "$T/iso"

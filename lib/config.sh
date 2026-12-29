@@ -48,11 +48,13 @@ unset _v
 # via dfvm_download_url(); set explicitly to override the mirror/URL entirely.
 DFVM_DOWNLOAD_URL="${DFVM_DOWNLOAD_URL:-}"
 
-# Snapshot channel: directory of the latest DEV builds. Unlike a release, a
-# snapshot filename embeds a build date + git revision, so the exact ISO is
-# discovered by listing this directory (dfvm_snapshot_latest_filename) rather
-# than derived from a version. `build-base --snapshot` consumes this to build a
-# rolling base under the "snapshot" alias (dfly-snapshot-base.qcow2).
+# Snapshot channel: directory of the latest DEV builds, and of builds from the
+# release branches (release candidates among them). Unlike a release, a snapshot
+# filename embeds a build date + git revision, so the exact ISO is discovered by
+# listing this directory (dfvm_snapshot_latest_filename) rather than derived from a
+# version. `build-base --snapshot` consumes this to build a rolling base under the
+# "snapshot" alias (dfly-snapshot-base.qcow2); `build-base --version V` does when the
+# mirror has no release V.
 DFVM_SNAPSHOT_BASE_URL="${DFVM_SNAPSHOT_BASE_URL:-https://avalon.dragonflybsd.org/snapshots/x86_64/assets/releases}"
 
 # ---------------------------------------------------------------------------
@@ -80,19 +82,30 @@ dfvm_download_url() {
 }
 
 # Resolve the newest snapshot installer ISO by listing DFVM_SNAPSHOT_BASE_URL.
+# Usage: dfvm_snapshot_latest_filename DEV|REL [VERSION]
 # Snapshot filenames are DragonFly-x86_64-<YYYYMMDD>-<TAG>-v<ver>-<rev>-g<hash>.iso.bz2;
-# <TAG> is DEV for the development branch and REL for a release branch, whose builds
-# are in the same directory. Pick the DEV build with the highest date, tie-broken by
-# git revision count. Echoes the bare filename; returns nonzero if the listing can't
-# be fetched or none match (the trailing `grep .` turns "empty result" into a failure
-# exit). Not `head -n1`: it may exit before `sort` has written everything, and with
-# pipefail the resulting SIGPIPE would fail the lookup.
+# <TAG> is DEV for the development branch and REL for a release branch. Pick the build
+# with that tag (and version) with the highest date, tie-broken by git revision count.
+# Echoes the bare filename; returns nonzero if the listing can't be fetched or none
+# match (the trailing `grep .` turns "empty result" into a failure exit). Not `head
+# -n1`: it may exit before `sort` has written everything, and with pipefail the
+# resulting SIGPIPE would fail the lookup.
 dfvm_snapshot_latest_filename() {
     curl -fsSL --max-time 60 "${DFVM_SNAPSHOT_BASE_URL}/" 2>/dev/null \
-        | grep -oE 'DragonFly-x86_64-[0-9]{8}-DEV-v[0-9.]+-[0-9]+-g[0-9a-f]+\.iso\.bz2' \
+        | grep -oE "DragonFly-x86_64-[0-9]{8}-${1}-v[0-9a-zA-Z.]+-[0-9]+-g[0-9a-f]+\.iso\.bz2" \
+        | grep -F -- "-v${2:+$2-}" \
         | sort -t- -k3,3r -k6,6nr \
         | sed -n 1p \
         | grep .
+}
+
+# True if the mirror's checksum list, which covers every release, has no ISO for
+# version $1. False too if the list can't be fetched: then we don't know.
+dfvm_not_released() {
+    local url sums
+    url="$(dfvm_download_url "$1")"
+    sums="$(curl -fsSL --max-time 30 "${url%/*}/md5.txt" 2>/dev/null)" || return 1
+    [[ "$sums" != *"(${url##*/})"* ]]
 }
 
 # True if the pidfile $1 names a live process that really is the QEMU we started

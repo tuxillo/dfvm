@@ -77,24 +77,15 @@ cmd_build_base() {
     # `--version snapshot` is an alias for the snapshot channel.
     [ "$version" = "snapshot" ] && snapshot=1
 
-    local iso base url installer sum_url sum_mode="required" buildid=""
+    local iso base url installer sum_url sum_mode="required" buildid="" fn=""
     if [ "$snapshot" -eq 1 ]; then
-        # Snapshot filenames aren't derivable from a version — resolve the newest
-        # by listing the channel, then key the cached ISO by its build id (so a
-        # re-run of the same snapshot reuses the download) while the base keeps
-        # the rolling "snapshot" alias.
         version="snapshot"
         echo "Resolving latest DragonFlyBSD DEV snapshot..."
-        local fn
-        if ! fn="$(dfvm_snapshot_latest_filename)"; then
+        if ! fn="$(dfvm_snapshot_latest_filename DEV)"; then
             echo "error: could not find a DEV snapshot ISO in:" >&2
             echo "       ${DFVM_SNAPSHOT_BASE_URL}/" >&2
             return 1
         fi
-        buildid="${fn#DragonFly-x86_64-}"; buildid="${buildid%.iso.bz2}"
-        url="${DFVM_SNAPSHOT_BASE_URL}/${fn}"
-        sum_url="${url}.sha256"
-        iso="${DFVM_CACHE_DIR}/dfly-snapshot-${buildid}.iso"
     else
         iso="$(dfvm_iso_path "$version")"
         url="$(dfvm_download_url "$version")"
@@ -102,6 +93,27 @@ cmd_build_base() {
         # hand may well point somewhere without one.
         sum_url="${url%/*}/md5.txt"
         [ -z "$DFVM_DOWNLOAD_URL" ] || sum_mode="optional"
+        # Not a release (yet)? Release candidates are only in the snapshot directory.
+        if [ -z "$DFVM_DOWNLOAD_URL" ] && [ ! -f "$iso" ] && dfvm_not_released "$version"; then
+            if ! fn="$(dfvm_snapshot_latest_filename REL "$version")"; then
+                echo "error: found no DragonFlyBSD ${version}. It is not a release in:" >&2
+                echo "       ${url%/*}/" >&2
+                echo "       and there is no release-branch build (REL-v${version}) in this" >&2
+                echo "       directory, or it can't be reached:" >&2
+                echo "       ${DFVM_SNAPSHOT_BASE_URL}/" >&2
+                return 1
+            fi
+            echo "note: ${version} is not a release on the mirror; using its newest release-branch build"
+        fi
+    fi
+    if [ -n "$fn" ]; then
+        # From the snapshot directory. Key the cached ISO by its build id, so a re-run
+        # of the same build reuses the download, while the base keeps the rolling name
+        # ("snapshot", or the version).
+        buildid="${fn#DragonFly-x86_64-}"; buildid="${buildid%.iso.bz2}"
+        url="${DFVM_SNAPSHOT_BASE_URL}/${fn}"
+        sum_url="${url}.sha256"
+        iso="${DFVM_CACHE_DIR}/dfly-snapshot-${buildid}.iso"
     fi
     base="$(dfvm_base_image_path "$version")"
     installer="$(_installer_dir)"
@@ -109,7 +121,7 @@ cmd_build_base() {
     echo "========================================"
     echo "dfvm: building base image for DragonFlyBSD ${version}"
     echo "========================================"
-    [ "$snapshot" -eq 1 ] && echo "  snapshot      : ${buildid}"
+    [ -n "$buildid" ] && echo "  snapshot      : ${buildid}"
     echo "  installer ISO : ${iso}"
     echo "  base image    : ${base}"
     echo "  resources     : mem=${DFVM_MEMORY} cpus=${DFVM_CPUS} disk=${DFVM_DISK_SIZE}"
@@ -192,10 +204,11 @@ cmd_build_base() {
         return 1
     fi
 
-    # Record which snapshot the rolling base was built from (the alias name alone
-    # can't tell you). First non-comment line is the build id, for easy parsing.
-    if [ "$snapshot" -eq 1 ]; then
-        cat > "${DFVM_IMAGES_DIR}/dfly-snapshot.buildid" <<EOF
+    # Record which snapshot the rolling base was built from (its name alone can't
+    # tell you). First non-comment line is the build id, for easy parsing.
+    rm -f "${DFVM_IMAGES_DIR}/dfly-${version}.buildid"
+    if [ -n "$buildid" ]; then
+        cat > "${DFVM_IMAGES_DIR}/dfly-${version}.buildid" <<EOF
 # resolved snapshot backing $(basename "$base")
 ${buildid}
 ${url}

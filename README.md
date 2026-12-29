@@ -75,9 +75,15 @@ Each project selects its base with `image_version` in `.dfvm.toml`
 (`"6.4.2"`, `"6.6.0"`, `"snapshot"`, …). A VM is a copy-on-write clone of the
 chosen base, so different projects can run on different bases at the same time.
 `--snapshot` is a *rolling* alias: rebuilding it advances to the newest DEV build
-(the resolved build is recorded in `images/dfly-snapshot.buildid`). Rebuilding a
-base (`--force`) is refused while any project clone still depends on it — destroy
-those clones first. The old base is kept until its replacement is complete.
+(the resolved build is recorded in `images/dfly-snapshot.buildid`).
+
+A release candidate is built by its version, `build-base --version X.Y.0rcN`. If the
+mirror has no such release, dfvm takes the newest build of that version from the
+release branch in the snapshot directory. This base is rolling too: `--force` picks up
+a newer build, and `images/dfly-<version>.buildid` says which one you have.
+
+Rebuilding a base (`--force`) is refused while any project clone still depends on it —
+destroy those clones first. The old base is kept until its replacement is complete.
 
 Guests boot with `-cpu host`, so on a KVM host with nested virtualization enabled
 they can themselves run hardware-accelerated VMs (e.g. DragonFly's NVMM).

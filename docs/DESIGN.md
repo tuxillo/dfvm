@@ -52,11 +52,13 @@ version-derivable URL on the mirror and is verified against the mirror's
 custom `DFVM_DOWNLOAD_URL`, a missing `md5.txt` is only a warning.) A **snapshot**
 (`--snapshot`) is the newest DEV build; its filename embeds a date + git revision,
 so the exact ISO is discovered by listing the snapshot directory (which also holds
-release-branch builds, marked REL; those are skipped), verified against
+release-branch builds, marked REL; `--snapshot` skips those), verified against
 its published `.sha256`, and cached under the rolling `snapshot` alias
 (`dfly-snapshot-base.qcow2`, with `dfly-snapshot.buildid` recording the resolved
-build). Everything downstream is identical — phases 1+2 don't care which channel
-produced the ISO.
+build). If the mirror's `md5.txt` has no release V, `--version V` takes the newest REL
+build of version V from the snapshot directory, in the same way; that is how release
+candidates are built. Everything downstream is identical — phases 1+2 don't care
+which channel produced the ISO.
 
 
 - **Phase 1** (`phase1-install.sh`): partition, disklabel, `newfs`/`newfs_hammer2`,
@@ -124,7 +126,7 @@ implicit `default`). A pre-multi-VM project whose state sat directly under
 
 | Command | Behavior |
 |---------|----------|
-| `dfvm build-base [--version V]` | one-time: fetch release ISO → phases 1+2 → cache base image |
+| `dfvm build-base [--version V]` | one-time: fetch release ISO (or a release candidate's, from the snapshot directory) → phases 1+2 → cache base image |
 | `dfvm build-base --snapshot` | same, but from the newest DEV snapshot; rolling base `dfly-snapshot-base.qcow2` (consume with `image_version = "snapshot"`) |
 | `dfvm up`            | clone base → boot → run provision hook |
 | `dfvm ssh [cmd...]`  | interactive shell, or run a command over SSH |
