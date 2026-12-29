@@ -440,7 +440,7 @@ _reject_late_selectors() {
 _check_args() {
     local fn="$1" a n=0; shift
     # Everything is the remote command, or typed on the console.
-    case "$fn" in cmd_ssh|cmd_console) return 0 ;; esac
+    case "$fn" in cmd_ssh|cmd_console|cmd_kernel) return 0 ;; esac
     for a in "$@"; do
         case "${fn}:${a}" in
             cmd_down:-f|cmd_down:--force) continue ;;

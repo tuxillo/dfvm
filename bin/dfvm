@@ -18,6 +18,8 @@ source "${DFVM_ROOT}/lib/config.sh"
 source "${DFVM_ROOT}/lib/build-base.sh"
 # shellcheck source=lib/console.sh
 source "${DFVM_ROOT}/lib/console.sh"
+# shellcheck source=lib/kernel.sh
+source "${DFVM_ROOT}/lib/kernel.sh"
 # shellcheck source=lib/lifecycle.sh
 source "${DFVM_ROOT}/lib/lifecycle.sh"
 
@@ -41,6 +43,9 @@ PER-PROJECT (run inside a dir containing .dfvm.toml):
   ssh [cmd...]               Open a shell (or run a command) in the VM
   sync                       rsync the project dir into the VM (sync_path)
   test [name]                Run a named command from [tests] (omit name to list)
+  kernel DIR                 Boot the VM with the kernel in DIR: an installed one
+                             (/boot/kernel), or a kernel build's object directory
+  kernel --stock             Go back to the kernel of the base image
   console                    Open the VM's serial console (Ctrl-C leaves it)
   console COMMAND            Type COMMAND on it and print the answer, for example 'trace'
                              in the kernel debugger
@@ -103,6 +108,7 @@ main() {
         ssh)                  run_project_cmd cmd_ssh "$@" ;;
         sync)                 run_project_cmd cmd_sync "$@" ;;
         test)                 run_project_cmd cmd_test "$@" ;;
+        kernel)               run_project_cmd cmd_kernel "$@" ;;
         console)              run_project_cmd cmd_console "$@" ;;
         status)               run_project_cmd cmd_status "$@" ;;
         restore)              run_project_cmd cmd_restore "$@" ;;

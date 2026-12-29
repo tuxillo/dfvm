@@ -141,6 +141,25 @@ new savecore
 STUB_BOOT='Dec 29 18:00:00 dragonfly savecore: reboot after panic: old\r\nlogin: ' DFVM_BOOT_TIMEOUT=2 STUB_SSH_DOWN=1 run up
 check "an earlier panic is not taken for a new one" says "did not answer over SSH"
 
+# --- kernel ----------------------------------------------------------------
+mkkernel() { mkdir -p "$1/dev/x"; echo "$2" > "$1/kernel.debug"; echo "$2" > "$1/kernel.stripped"; echo m > "$1/dev/x/x.ko"; echo n > "$1/y.ko"; }
+new kernel
+mkkernel "$T/a kernel" one
+run kernel "$T/a kernel"; check "kernel needs a running VM" says "is not running"
+run up; : > "$STUB_LOG"
+STUB_BOOTFILE=/boot/kernel.dfvm/kernel run kernel "$T/a kernel"; check "kernel installs one and boots it" ok
+check "...with its modules" eq "$(grep '^tar: ./.' "$STUB_LOG" | sort | tr '\n' ' ')" "tar: ./kernel tar: ./x.ko tar: ./y.ko "
+check "...for the loader" logged "set default_kernel=kernel.dfvm"
+check "...in a VM started again" eq "$(grep -c -e -daemonize "$STUB_LOG")" 1
+run kernel "$T/a kernel"; check "a VM that runs another kernel after all is an error" says "is running /boot/kernel/kernel"
+STUB_GUEST_RC=1 run kernel "$T/a kernel"; check "a failed installation is an error" says "could not install the kernel"
+run kernel --stock;   check "kernel --stock goes back" ok
+run kernel "$T";      check "a directory without a kernel is an error" says "no kernel in"
+for c in "kernel" "kernel a b"; do
+    # shellcheck disable=SC2086
+    run $c;           check "'$c' is an error" fails
+done
+
 new nonascii $'d\xc3\xa4ta'
 LC_ALL=C run up; LC_ALL=C run status; check "a VM is recognized in a directory that isn't ASCII" says "RUNNING"
 

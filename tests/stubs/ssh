@@ -4,16 +4,35 @@
 # nothing happens) or "late" (only the second request works).
 echo "ssh $*" >> "$STUB_LOG"
 [ -z "${STUB_SSH_DOWN:-}" ] || exit 255
+RUN="${DFVM_DATA_DIR}/vms/proj/default/run"      # the VM of `dfvm run`
+[ ! -e "$RUN/dead" ] || exit 255
 case "$*" in
     *poweroff*)
         [ "${STUB_POWEROFF:-}" = refuse ] && exit 255
         echo dfvm-stopping
         [ "${STUB_POWEROFF:-}" = ignore ] && exit 0
         [ "${STUB_POWEROFF:-}" = late ] && [ "$(grep -c poweroff "$STUB_LOG")" -lt 2 ] && exit 0
-        for p in "$DFVM_DATA_DIR"/vms/*/*/vm.pid; do kill "$(cat "$p")" 2>/dev/null; done ;;
+        # `dfvm run` never powers off the VM of `up`.
+        if [ -f "$RUN/vm.pid" ]; then kill "$(cat "$RUN/vm.pid")"
+        else for p in "$DFVM_DATA_DIR"/vms/*/*/vm.pid; do kill "$(cat "$p")" 2>/dev/null; done; fi ;;
     *"bash -s"*)
-        sed 's/^/stdin: /' >> "$STUB_LOG"
+        script="$(cat)"
+        sed 's/^/stdin: /' <<< "$script" >> "$STUB_LOG"
+        # What a test does to its VM: "stub: WORD".
+        case "$script" in
+            *"stub: panic"*)  printf '\r\npanic: stubbed\r\n stopped\r\nStopped at      Debugger+0x7c:\r\ndb> ' >> "$RUN/console.log"; sleep 60 ;;
+            *"stub: fault"*)  printf 'Fatal user address access from kernel mode from x at 0\r\n stopped\r\nStopped at      f+0x1:\r\ndb> ' >> "$RUN/console.log"; sleep 60 ;;
+            *"stub: late"*)   { sleep 0.8; printf 'panic: late\r\ndb> ' >> "$RUN/console.log"; } >/dev/null 2>&1 & ;;
+            *"stub: reboot"*) printf ' 9. Escape to loader prompt\r\n' >> "$RUN/console.log"; exit 255 ;;
+            *"stub: gone"*)   kill "$(cat "$RUN/vm.pid")"; exit 255 ;;
+            *"stub: hang"*)   touch "$RUN/dead"; exit 255 ;;
+            *"stub: lost"*)   exit 255 ;;
+            *"stub: slow"*)   sleep 60 ;;
+            *"stub: fail"*)   echo output; exit 3 ;;
+        esac
         sleep "${STUB_HOOK_SLEEP:-0}"
         exit "${STUB_HOOK_RC:-0}" ;;
+    *"tar "*)         tar -tf - | sed 's/^/tar: /' >> "$STUB_LOG"; exit "${STUB_GUEST_RC:-0}" ;;
+    *kern.bootfile*)  printf '%s\nDragonFly stub\n' "${STUB_BOOTFILE:-/boot/kernel/kernel}" ;;
 esac
 exit 0
