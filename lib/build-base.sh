@@ -15,20 +15,27 @@ _installer_dir() { echo "${DFVM_ROOT}/lib/installer"; }
 
 # Fail early with a clear message if a required host tool is missing.
 _build_base_check_deps() {
-    local missing=0 c
-    for c in qemu-system-x86_64 genisoimage qemu-img curl bunzip2 sha256sum md5sum; do
+    local missing=0 c accel
+    for c in qemu-system-x86_64 genisoimage qemu-img curl bunzip2; do
         if ! command -v "$c" >/dev/null 2>&1; then
             echo "error: required tool not found: $c" >&2
             missing=1
         fi
     done
+    for c in sha256 md5; do
+        if ! dfvm_has_hash "$c"; then
+            echo "error: required tool not found: ${c}sum or ${c}" >&2
+            missing=1
+        fi
+    done
+    accel="$(dfvm_host_accel)"
+    if [ ! -e "/dev/${accel}" ]; then
+        echo "error: /dev/${accel} not present — hardware acceleration is required." >&2
+        missing=1
+    fi
     if [ "$missing" -ne 0 ]; then
         echo >&2
-        echo "  On Debian/Ubuntu: sudo apt-get install qemu-system-x86 genisoimage qemu-utils curl bzip2" >&2
-        return 1
-    fi
-    if [ ! -e /dev/kvm ]; then
-        echo "error: /dev/kvm not present — KVM acceleration is required." >&2
+        dfvm_host_help >&2
         return 1
     fi
 }
@@ -39,8 +46,10 @@ _build_base_check_deps() {
 # per-VM layout and the old flat one.
 _base_dependents() {
     local base="$1" f ref dir
+    local -a files=()
     [ -d "$DFVM_VMS_DIR" ] || return 0
-    while IFS= read -r f; do
+    mapfile -t files < <(find "${DFVM_VMS_DIR}/" \( -name runtime.env -o -name '*.qcow2' \) 2>/dev/null)
+    for f in "${files[@]}"; do
         # shellcheck disable=SC1090
         case "$f" in
             */runtime.env) ref="$(. "$f"; echo "${BASE_IMAGE:-}")" ;;
@@ -50,7 +59,7 @@ _base_dependents() {
             dir="$(dirname "$f")"
             echo "${dir#"${DFVM_VMS_DIR}/"}"
         fi
-    done < <(find "${DFVM_VMS_DIR}/" \( -name runtime.env -o -name '*.qcow2' \) 2>/dev/null) | sort -u
+    done | sort -u
 }
 
 # Fail, naming the culprits, if any clone depends on base image $1.

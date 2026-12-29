@@ -15,6 +15,9 @@
 # ISO, that is an error, or only a warning with "optional".
 set -euo pipefail
 
+# shellcheck source=lib/host.sh
+source "$(dirname "${BASH_SOURCE[0]}")/../host.sh"
+
 if [ "$#" -lt 3 ] || [ "$#" -gt 4 ]; then
     echo "Usage: $0 <iso-path> <download-url> <checksum-url> [required|optional]" >&2
     exit 1
@@ -41,11 +44,11 @@ case "${CHECKSUM_URL}" in
                   '$1 == "MD5" && $2 == f { print $4; exit }' <<< "${sums}")" ;;
 esac
 case "${#expected}" in
-    64) sum_tool=sha256sum ;;
-    32) sum_tool=md5sum ;;
-    *)  sum_tool="" ;;
+    64) hash=sha256 ;;
+    32) hash=md5 ;;
+    *)  hash="" ;;
 esac
-if [ -z "${sum_tool}" ]; then
+if [ -z "${hash}" ]; then
     if [ "${CHECKSUM_MODE}" != "optional" ]; then
         echo "❌ No checksum for ${DOWNLOAD_URL##*/} at ${CHECKSUM_URL}" >&2
         echo "   Check that the requested version exists, and that the server is reachable." >&2
@@ -68,9 +71,9 @@ if ! curl -fL -o "${ISO_PATH}.bz2" "${DOWNLOAD_URL}"; then
     exit 1
 fi
 
-if [ -n "${sum_tool}" ]; then
-    echo "🔐 Verifying checksum (${sum_tool%sum})..."
-    actual="$("${sum_tool}" < "${ISO_PATH}.bz2" | awk '{print $1}')"
+if [ -n "${hash}" ]; then
+    echo "🔐 Verifying checksum (${hash})..."
+    actual="$(dfvm_hash "${hash}" < "${ISO_PATH}.bz2")"
     if [ "${expected}" != "${actual}" ]; then
         echo "❌ Checksum mismatch — corrupt or tampered download" >&2
         echo "   expected: ${expected}" >&2

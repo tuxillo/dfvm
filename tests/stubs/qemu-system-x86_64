@@ -2,7 +2,7 @@
 # Stub QEMU. With -daemonize it leaves a process behind whose command line looks
 # like the real one (dfvm identifies its VMs by it); otherwise it prints
 # $STUB_CONSOLE and "powers off", or with STUB_HANG never does.
-[ -n "${STUB_VM_CHILD:-}" ] && { trap 'kill "$s"; exit 0' TERM; sleep 600 & s=$!; wait; exit 0; }
+[ -n "${STUB_VM_CHILD:-}" ] && { trap 'kill "$s"; exit 0' TERM; sleep 600 & s=$!; echo $$ > "$STUB_VM_CHILD"; wait; exit 0; }
 echo "qemu $*" >> "$STUB_LOG"
 prev="" pidfile="" daemonize=0
 for a in "$@"; do
@@ -30,6 +30,8 @@ case "${STUB_QEMU_FAIL:-}" in
     ?*)    echo "qemu: ${STUB_QEMU_FAIL}" >&2; exit 1 ;;
 esac
 [ -z "${fail:-}" ] || { echo "qemu: Could not set up host forwarding rule '${rule}'" >&2; exit 1; }
-# Any descriptor dfvm leaks here stays open in the child, as with the real QEMU.
-STUB_VM_CHILD=1 setsid "$0" "$@" </dev/null >/dev/null 2>&1 &
-echo $! > "$pidfile"
+# Any descriptor dfvm leaks here stays open in the child, as with the real QEMU. Like
+# that one, this returns when the child is up and has written the pidfile.
+set -m         # a process group of its own for the child
+STUB_VM_CHILD="$pidfile" "$0" "$@" </dev/null >/dev/null 2>&1 &
+until [ -s "$pidfile" ]; do sleep 0.05; done

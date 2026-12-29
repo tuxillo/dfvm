@@ -111,24 +111,21 @@ dfvm_not_released() {
 # True if the pidfile $1 names a live process that really is the QEMU we started
 # with that pidfile. A pidfile outlives a host crash or reboot, after which its
 # PID may belong to an unrelated process, so "the PID is alive" is not enough:
-# the process must also carry our own `-pidfile <path>` on its command line.
+# the process must also carry our own `-pidfile <path>` on its command line. It is
+# read with ps, as /proc has only the program name of a long one on DragonFlyBSD.
 _pidfile_is_vm() {
-    local pidfile="$1" pid arg prev=""
-    local -a argv=()
+    local pidfile="$1" pid args
     [ -f "$pidfile" ] || return 1
     pid="$(cat "$pidfile" 2>/dev/null)" || return 1
     [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
     kill -0 "$pid" 2>/dev/null || return 1
-    { mapfile -d '' -t argv < "/proc/${pid}/cmdline"; } 2>/dev/null || return 1
-    for arg in "${argv[@]}"; do
-        if [ "$prev" = "-pidfile" ]; then
-            # -ef also accepts another spelling of the same path (e.g. a symlink).
-            [ "$arg" = "$pidfile" ] || [ "$arg" -ef "$pidfile" ]
-            return
-        fi
-        prev="$arg"
-    done
-    return 1
+    args="$(ps -ww -o args= -p "$pid" 2>/dev/null)" || return 1
+    [[ "$args" == *" -pidfile "* ]] || return 1
+    # The path may have spaces in it: it ends at the next option that
+    # _boot_daemonized passes.
+    args="${args#* -pidfile }"; args="${args%% -display none*}"
+    # -ef also accepts another spelling of the same path (e.g. a symlink).
+    [ "$args" = "$pidfile" ] || [ "$args" -ef "$pidfile" ]
 }
 
 # Echo the backing file recorded in qcow2 image $1 (empty if it has none). `-U`
@@ -189,7 +186,9 @@ _migrate_data_dir() {
     # caller's `set -e`/pipefail would abort the function *after* the move,
     # leaving a half-migrated tree. Best-effort repointing must never do that.
     local disk backing rest
-    while IFS= read -r disk; do
+    local -a files=()
+    mapfile -t files < <(find "${DFVM_DATA_DIR}/vms" -name '*.qcow2' 2>/dev/null)
+    for disk in "${files[@]}"; do
         backing="$(_qcow2_backing "$disk")"
         [ -n "$backing" ] || continue          # no backing (e.g. swap): nothing to fix
         case "$backing" in
@@ -199,13 +198,15 @@ _migrate_data_dir() {
                     || echo "warning: could not rebase backing of ${disk}" >&2
                 ;;
         esac
-    done < <(find "${DFVM_DATA_DIR}/vms" -name '*.qcow2' 2>/dev/null)
+    done
 
     # Rewrite absolute paths recorded in runtime.env (BASE_IMAGE=...).
     local rt
-    while IFS= read -r rt; do
-        sed -i "s#${old}#${DFVM_DATA_DIR}#g" "$rt" || true
-    done < <(find "${DFVM_DATA_DIR}/vms" -name runtime.env 2>/dev/null)
+    mapfile -t files < <(find "${DFVM_DATA_DIR}/vms" -name runtime.env 2>/dev/null)
+    for rt in "${files[@]}"; do
+        # Not with sed -i, whose argument differs between GNU and BSD.
+        { sed "s#${old}#${DFVM_DATA_DIR}#g" "$rt" > "${rt}.new" && mv "${rt}.new" "$rt"; } || true
+    done
 
     echo "✓ migrated to ${DFVM_DATA_DIR}" >&2
 }
@@ -548,7 +549,9 @@ project_instances() {
 # True if $1 is a VM this project addresses.
 instance_known() {
     local want="$1" n
-    while IFS= read -r n; do [ "$n" = "$want" ] && return 0; done < <(project_instances)
+    local -a names=()
+    mapfile -t names < <(project_instances)
+    for n in "${names[@]}"; do [ "$n" = "$want" ] && return 0; done
     return 1
 }
 

@@ -1,7 +1,8 @@
 # dfvm
 
 Reusable, dependency-light tooling for creating and using **DragonFlyBSD VMs** on
-QEMU/KVM — built once per machine, then consumed by any number of projects.
+QEMU — built once per machine, then consumed by any number of projects. It runs on
+Linux, with KVM, and on DragonFlyBSD itself, with NVMM.
 
 It is a single shell CLI (`dfvm`) plus a small library. No daemon, no
 Terraform, no Vagrant: just `bash`, `qemu-system-x86_64`, and `genisoimage`.
@@ -86,7 +87,8 @@ Rebuilding a base (`--force`) is refused while any project clone still depends o
 destroy those clones first. The old base is kept until its replacement is complete.
 
 Guests boot with `-cpu host`, so on a KVM host with nested virtualization enabled
-they can themselves run hardware-accelerated VMs (e.g. DragonFly's NVMM).
+they can themselves run hardware-accelerated VMs (e.g. DragonFly's NVMM). NVMM itself
+has no nested virtualization.
 
 ## The project contract
 
@@ -153,10 +155,19 @@ See [`docs/DESIGN.md`](docs/DESIGN.md) for the full architecture and rationale.
 
 ## Install
 
+What the host needs:
+
+| Host | Tools | Acceleration |
+|------|-------|--------------|
+| Linux (Debian/Ubuntu) | `apt-get install qemu-system-x86 genisoimage qemu-utils curl bzip2 rsync` | `/dev/kvm`; your user in the group `kvm` |
+| DragonFlyBSD | `pkg install bash cdrkit-genisoimage curl flock qemu rsync` | `kldload nvmm`; your user in the group `nvmm` |
+
 ```sh
 make install      # symlinks bin/dfvm into ~/.local/bin
 make uninstall
 ```
+
+dfvm picks the accelerator by the host's operating system; there is nothing to set.
 
 ## Migrating from `dfly-vm`
 

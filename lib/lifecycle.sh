@@ -147,8 +147,9 @@ _boot_daemonized() {
         qemu-img create -f qcow2 "$VM_SWAP" "$CFG_swap_size" >/dev/null || return 1
     fi
     # 9>&-: the daemonized QEMU must not inherit (and so keep) cmd_up's lock.
+    # _pidfile_is_vm needs -display none right after -pidfile.
     qemu-system-x86_64 \
-        -enable-kvm \
+        -machine accel="$(dfvm_host_accel)" \
         -cpu host \
         -m "${CFG_memory}" \
         -smp "${CFG_cpus}" \
@@ -231,7 +232,7 @@ _boot_keyinstall() {
         -monitor none \
         -m "${CFG_memory}" \
         -smp "${CFG_cpus}" \
-        -machine accel=kvm \
+        -machine accel="$(dfvm_host_accel)" \
         -cpu host \
         -net nic,model=virtio \
         -net user \
@@ -444,9 +445,9 @@ _check_args() {
 # defaults to listing them all.
 declare -ga TARGETS
 _resolve_targets() {
-    local fn="$1" n
+    local fn="$1"
     local -a all=()
-    while IFS= read -r n; do all+=("$n"); done < <(project_instances)
+    mapfile -t all < <(project_instances)
     TARGETS=()
 
     if [ "$ALL_VMS" = "1" ]; then

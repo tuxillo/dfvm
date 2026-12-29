@@ -7,6 +7,9 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TMP="$(mktemp -d)"
 REAL_PATH="$PATH"
+# shellcheck source=lib/host.sh
+source "${ROOT}/lib/host.sh"
+ACCEL_DEV="/dev/$(dfvm_host_accel)"
 export PATH="${ROOT}/tests/stubs:${PATH}"
 unset "${!DFVM_@}" "${!DFLY_@}" 2>/dev/null || true
 PASS=0; FAIL=0; SKIP=0; BG=()
@@ -69,6 +72,32 @@ run restore;          check "restore works" ok
 run up;               check "up after restore" ok
 run down;             check "down works" ok
 run status;           check "status sees it stopped" says "stopped"
+
+# Both hosts, whichever one this is: only uname tells them apart
+for h in Linux:kvm DragonFly:nvmm; do
+    new "host${h%:*}"
+    mkdir "$T/bin"; printf '#!/bin/sh\necho %s\n' "${h%:*}" > "$T/bin/uname"; chmod +x "$T/bin/uname"
+    PATH="$T/bin:$PATH" run up; check "${h%:*}: up works" ok
+    check "...every boot uses ${h#*:}" eq "$(grep -c '^qemu ' "$STUB_LOG")" "$(grep -c "^qemu .*-machine accel=${h#*:} " "$STUB_LOG")"
+    : > "$T/disk"; : > "$T/iso"
+    PATH="$T/bin:$PATH" VM_DISK="$T/disk" VM_IMAGE="$T/iso" VM_DISK_SIZE=1M STUB_CONSOLE="DONE WITH PHASE 1.\n" \
+        "${ROOT}/lib/installer/run-phase.sh" 1 "$T/iso" >/dev/null 2>&1 </dev/null
+    check "...and so does the installer" eq "$(grep '^qemu ' "$STUB_LOG" | tail -n1 | grep -c "accel=${h#*:} ")" 1
+    # A PATH with nothing but what build-base needs to get to its checks
+    mkdir "$T/few"; for c in bash dirname readlink mkdir ls find sort grep sed head; do ln -s "$(PATH="$REAL_PATH" command -v $c)" "$T/few/$c"; done
+    ln -s "$T/bin/uname" "$T/few/uname"; ln -s "${ROOT}/tests/stubs/curl" "$T/few/curl"
+    rm "$BASE"; PATH="$T/few" run build-base; check "...missing tools are named" says "required tool not found: md5sum or md5"
+    check "...with this system's advice" says "${h#*:}"
+done
+
+# The command line of a VM is long, and the data directory may be reached by another path
+new otherpath
+run up; ln -s "$DFVM_DATA_DIR" "$T/link"
+DFVM_DATA_DIR="$T/link" run status; check "a VM is recognized through a symlink" says "RUNNING"
+echo $$ > "$VM/vm.pid.other"; mv "$VM/vm.pid" "$VM/vm.pid.real"; mv "$VM/vm.pid.other" "$VM/vm.pid"
+run status;           check "another process with the PID in the file is not the VM" says "stopped"
+mv "$VM/vm.pid.real" "$VM/vm.pid"
+run destroy --yes
 
 # 3: a failing step must fail the command
 new syncfail
@@ -229,7 +258,7 @@ done
 check "first project's VM survives" exists "$VM/disk.qcow2"
 P="$P1"; run status;  check "owner still works" says "RUNNING"
 mv "$P1" "$T/other/moved"; P="$T/other/moved"
-sed -i '1i name = "proj"' "$P/.dfvm.toml"
+printf 'name = "proj"\n%s\n' "$(cat "$P/.dfvm.toml")" > "$P/.dfvm.toml"
 run status;           check "a moved project keeps its VM" says "RUNNING"
 
 # 7: names
@@ -258,7 +287,7 @@ run destroy;          check "destroy without a terminal does not ask" gone "$VM"
 # 1: base image protection
 new base
 run up; run down
-if [ -e /dev/kvm ]; then
+if [ -e "$ACCEL_DEV" ]; then
     sum="$(cksum < "$BASE")"
     run build-base --force; check "rebuild refused while a clone depends on the base" says "proj/default"
     rm "$VM/runtime.env"
@@ -274,7 +303,7 @@ if [ -e /dev/kvm ]; then
     new basequote "o'brien data"
     rm "$BASE"; run build-base; check "download fails" says "Download failed"
     check "a failed build cleans up in a directory with a quote" eq "$(ls -A "$DFVM_DATA_DIR/images")" ""
-else SKIP=$((SKIP + 1)); echo "skip - base image tests (no /dev/kvm)"; fi
+else SKIP=$((SKIP + 1)); echo "skip - base image tests (no ${ACCEL_DEV})"; fi
 
 # --- ISO download (14): real curl on local files -----------------------------
 if ( PATH="$REAL_PATH"; command -v curl && command -v bzip2 ) >/dev/null; then
@@ -285,7 +314,7 @@ if ( PATH="$REAL_PATH"; command -v curl && command -v bzip2 ) >/dev/null; then
         OUT="$(PATH="$REAL_PATH" "${ROOT}/lib/installer/fetch-dfly-image.sh" "$T/out.iso" \
             "file://$S/${3:-x.iso.bz2}" "file://$S/$1" ${2:+"$2"} 2>&1)"; RC=$?
     }
-    md5="$(md5sum < "$S/x.iso.bz2" | cut -d' ' -f1)"; zero="${md5//?/0}"
+    md5="$(dfvm_hash md5 < "$S/x.iso.bz2")"; zero="${md5//?/0}"
     printf 'MD5 (gui-x.iso.bz2) = %s\nMD5 (x.iso.bz2) = %s\n' "$zero" "$md5" > "$S/md5.txt"
     fetch md5.txt;    check "ISO matching md5.txt is accepted" says "Checksum verified"
     check "...and unpacked" cmp -s "$T/out.iso" "$S/x.iso"
@@ -300,7 +329,7 @@ if ( PATH="$REAL_PATH"; command -v curl && command -v bzip2 ) >/dev/null; then
     fetch other.txt;  check "ISO missing from the list is an error" fails
     fetch none.txt optional; check "...but only a warning when optional" ok
     check "...which says so" says "will not be verified"
-    echo "$(sha256sum < "$S/x.iso.bz2" | cut -d' ' -f1)  x.iso.bz2" > "$S/x.iso.bz2.sha256"
+    echo "$(dfvm_hash sha256 < "$S/x.iso.bz2")  x.iso.bz2" > "$S/x.iso.bz2.sha256"
     fetch x.iso.bz2.sha256; check "snapshot .sha256 is accepted" says "Checksum verified"
     echo "$zero$zero  x.iso.bz2" > "$S/x.iso.bz2.sha256"
     fetch x.iso.bz2.sha256; check "...and enforced" says "Checksum mismatch"
@@ -336,7 +365,7 @@ done
 rm "$BASE"; rel 6.4.2; check "a release comes from the mirror" unlogged "assets/releases"
 STUB_NO_MD5=1 rel 7.0.0rc1; check "mirror unreachable: no guessing" unlogged "assets/releases"
 DFVM_DOWNLOAD_URL=http://x/y.iso.bz2 rel 7.0.0rc1; check "DFVM_DOWNLOAD_URL wins" unlogged "assets/releases"
-if [ -e /dev/kvm ]; then
+if [ -e "$ACCEL_DEV" ]; then
     rel 7.0.0rc1;     check "its .sha256 is looked up" logged "20270101-REL-v7.0.0rc1-10-gbbbbbbbbbb.iso.bz2.sha256"
     # Whole builds, from cached ISOs.
     mkdir -p "$T/bin" "$DFVM_DATA_DIR/cache"; printf '#!/bin/sh\n' > "$T/bin/sleep"; chmod +x "$T/bin/sleep"

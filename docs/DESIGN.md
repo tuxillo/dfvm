@@ -24,6 +24,12 @@ COW restore loop. See the conversation history that produced this repo.
 - **Installed CLI on `$PATH`** (`dfvm`), single source of truth. Projects
   reference it + carry a tiny config. No git submodules, no vendored scripts.
 - **Dependency-light**: `bash`, `qemu-system-x86_64`, `genisoimage`. Nothing else.
+- **Two hosts, one code path**: Linux with KVM and DragonFlyBSD with NVMM. What has to
+  differ is in `lib/host.sh` (the accelerator, the hash tools, the advice when
+  something is missing). Elsewhere, use what works the same on both: `ps` instead of
+  `/proc`, no `sed -i`, no `setsid`, and `mapfile` instead of a `while read` loop on a
+  process substitution. The tests run on both, and check the QEMU options for both on
+  either one.
 - **QEMU usermode (SLIRP) networking**, no bridge/tap. Needs no root or host
   network setup, and per-VM host-port forwarding is what lets many project VMs
   run at once (the auto-allocated SSH port rides on this). SSH is always

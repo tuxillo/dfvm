@@ -37,8 +37,7 @@ if [ ! -f "${SCRIPT_PATH}" ]; then
 fi
 
 if ! command -v genisoimage &> /dev/null; then
-    echo "Error: genisoimage not found. Install it with:" >&2
-    echo "  sudo apt-get install genisoimage" >&2
+    echo "Error: genisoimage not found." >&2
     exit 1
 fi
 

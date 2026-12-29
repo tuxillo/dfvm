@@ -2,7 +2,6 @@
 
 PREFIX ?= $(HOME)/.local
 BINDIR  = $(PREFIX)/bin
-SELF   := $(abspath bin/dfvm)
 
 .PHONY: install uninstall lint test help
 
@@ -14,8 +13,8 @@ help:
 
 install:
 	@mkdir -p "$(BINDIR)"
-	@ln -sf "$(SELF)" "$(BINDIR)/dfvm"
-	@echo "linked $(BINDIR)/dfvm -> $(SELF)"
+	@ln -sf "$$(pwd)/bin/dfvm" "$(BINDIR)/dfvm"
+	@echo "linked $(BINDIR)/dfvm -> $$(pwd)/bin/dfvm"
 	@command -v dfvm >/dev/null 2>&1 || \
 		echo "note: $(BINDIR) is not on your PATH — add it to use 'dfvm' directly."
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# dfvm — create and use ephemeral DragonFlyBSD VMs on QEMU/KVM.
+# dfvm — create and use ephemeral DragonFlyBSD VMs on QEMU, with KVM or NVMM.
 #
 # Build a base image once per machine (`build-base`), then COW-clone a fresh,
 # isolated VM per project. See docs/DESIGN.md.
@@ -10,6 +10,8 @@ _self="$(readlink -f "${BASH_SOURCE[0]}")"
 DFVM_ROOT="$(cd "$(dirname "$_self")/.." && pwd)"
 export DFVM_ROOT
 
+# shellcheck source=lib/host.sh
+source "${DFVM_ROOT}/lib/host.sh"
 # shellcheck source=lib/config.sh
 source "${DFVM_ROOT}/lib/config.sh"
 # shellcheck source=lib/build-base.sh
@@ -19,7 +21,7 @@ source "${DFVM_ROOT}/lib/lifecycle.sh"
 
 usage() {
     cat <<'EOF'
-dfvm — ephemeral DragonFlyBSD VMs on QEMU/KVM
+dfvm — ephemeral DragonFlyBSD VMs on QEMU, with KVM (Linux) or NVMM (DragonFlyBSD)
 
 USAGE:
   dfvm <command> [args]

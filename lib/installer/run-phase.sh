@@ -25,6 +25,9 @@
 # shellcheck disable=SC2054
 set -euo pipefail
 
+# shellcheck source=lib/host.sh
+source "$(dirname "${BASH_SOURCE[0]}")/../host.sh"
+
 # Parse arguments
 if [ "$#" -ne 2 ]; then
     echo "Usage: $0 <phase-number> <phase-iso>" >&2
@@ -73,7 +76,7 @@ QEMU_ARGS=(
     -monitor none
     -m "${VM_MEMORY}"
     -smp "${VM_CPUS}"
-    -machine accel=kvm
+    -machine "accel=$(dfvm_host_accel)"
     -cpu host
     -net nic,model=virtio
     -net user
