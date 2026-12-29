@@ -3,8 +3,7 @@
 #
 # Ported from go-synth run-phase.sh. The QEMU incantations are LOAD-BEARING and
 # preserved verbatim: virtio-scsi disk + triple-CD layout for phase 1, and the
-# (sleep 1; echo 9; echo "set console=comconsole"; echo boot) loader pipe that
-# selects the serial console on the installer boot.
+# loader commands (loader_input) that select the serial console on the installer boot.
 #
 # Rewired off go-synth's config.sh: the disk / installer-ISO / resources are read
 # from the environment so build-base.sh can point them at dfvm's cache layout.
@@ -137,17 +136,32 @@ PHASE_LOG="$(mktemp "${TMPDIR:-/tmp}/dfly-phase${PHASE}.XXXXXX")"
 # --foreground leaves QEMU in our process group, where it can use the terminal and
 # gets the Ctrl-C.
 LIMIT=(timeout --foreground "${VM_TIMEOUT}")
+
+# What to type at the boot loader in phase 1: escape to its prompt (menu item 9),
+# force the serial console, and boot. We also pin the root device to the installer CD:
+# newer DragonFly (6.5/snapshot) no longer auto-discovers the live-CD root and
+# otherwise panics at "mountroot> Root mount failed". cd0 is the installer ISO in this
+# layout on every version, so setting it explicitly is correct for releases too.
+#
+# Wait for the menu first. What arrives before the loader has set up the serial port is
+# lost, and how long that takes depends on the host.
+loader_input() {
+    until grep -q "Escape to loader prompt" "${PHASE_LOG}"; do sleep 0.2; done
+    echo 9
+    echo "set console=comconsole"
+    echo "set vfs.root.mountfrom=cd9660:cd0"
+    echo boot
+}
+
 set +e
 if [ "${PHASE}" = "1" ]; then
-    # Phase 1: escape to the loader prompt (menu item 9), force the serial console,
-    # and boot. We also pin the root device to the installer CD: newer DragonFly
-    # (6.5/snapshot) no longer auto-discovers the live-CD root and otherwise panics
-    # at "mountroot> Root mount failed". cd0 is the installer ISO in this layout on
-    # every version, so setting it explicitly is correct for releases too.
-    (sleep 1; echo 9; echo "set console=comconsole"; \
-        echo "set vfs.root.mountfrom=cd9660:cd0"; echo boot) | \
-        "${LIMIT[@]}" "${QEMU_CMD}" "${QEMU_ARGS[@]}" 2>&1 | tee "${PHASE_LOG}"
-    EXIT_CODE=${PIPESTATUS[1]}
+    # Not a pipeline: if QEMU ends before there is a menu, nothing waits for the input.
+    exec {LOADER_FD}< <(loader_input)
+    LOADER_PID=$!
+    "${LIMIT[@]}" "${QEMU_CMD}" "${QEMU_ARGS[@]}" <&"${LOADER_FD}" 2>&1 | tee "${PHASE_LOG}"
+    EXIT_CODE=${PIPESTATUS[0]}
+    kill "${LOADER_PID}" 2>/dev/null
+    exec {LOADER_FD}<&-
 else
     # Phase 2: Just boot normally.
     "${LIMIT[@]}" "${QEMU_CMD}" "${QEMU_ARGS[@]}" 2>&1 | tee "${PHASE_LOG}"

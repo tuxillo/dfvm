@@ -11,6 +11,12 @@ for a in "$@"; do
     prev="$a"
 done
 if [ "$daemonize" -eq 0 ]; then
+    # STUB_LOADER: a slow boot loader. What is typed before its menu shows is lost.
+    if [ -n "${STUB_LOADER:-}" ]; then
+        timeout 2 cat >/dev/null
+        echo " 9. Escape to loader prompt (also ESC)"
+        timeout 5 head -n 4 | sed 's/^/typed: /' >> "$STUB_LOG"
+    fi
     printf '%b' "${STUB_CONSOLE:-}"
     [ -z "${STUB_HANG:-}" ] || exec sleep 20
     exit 0

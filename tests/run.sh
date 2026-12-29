@@ -368,6 +368,10 @@ for n in 1 2; do
     check "...in time" [ $((SECONDS - t)) -lt 10 ]
 done
 phase 2 "DONE WITH PHASE 2.\r\n" STUB_HANG=1 VM_TIMEOUT=1; check "done, but never powers off: an error" fails
+: > "$STUB_LOG"
+phase 1 "DONE WITH PHASE 1.\r\n" STUB_LOADER=1; check "phase 1 works with a slow boot loader" ok
+check "...which gets all its commands" eq "$(grep '^typed: ' "$STUB_LOG" | tr '\n' ' ')" \
+    "typed: 9 typed: set console=comconsole typed: set vfs.root.mountfrom=cd9660:cd0 typed: boot "
 DFVM_INSTALL_TIMEOUT=1h run status; check "a bad DFVM_INSTALL_TIMEOUT is an error" fails
 
 # The guest scripts, with nothing but these stubs in PATH: the first command fails.
