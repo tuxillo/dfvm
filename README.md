@@ -153,6 +153,46 @@ migrated into a `default/` instance automatically on first use.)
 
 See [`docs/DESIGN.md`](docs/DESIGN.md) for the full architecture and rationale.
 
+## Testing a kernel
+
+`dfvm run` runs a command, or a test from `[tests]`, in a new VM each time, and says how
+it ended. It needs a VM that was provisioned with `dfvm up`, and leaves that one alone.
+
+```sh
+dfvm run --kernel /usr/obj/usr/src/sys/X86_64_GENERIC --times 4 mytest
+dfvm run --timeout 60 -- 'sysctl debug.panic=1'
+```
+
+```
+run 1: PANIC after 1 s (panic: sysctl_debug_panic)
+```
+
+| Result | Meaning |
+|--------|---------|
+| `PASS`, `FAIL` | the command returned 0, or something else |
+| `PANIC` | the kernel panicked, or entered its debugger |
+| `REBOOT`, `GONE` | the VM started again, or its QEMU ended |
+| `TIMEOUT`, `HANG` | the time is up (`--timeout`, 600 seconds if not given), and the VM still answers, or doesn't |
+
+"before the test" after a result means that the VM never got that far, for example
+because the kernel doesn't boot. `dfvm run` succeeds only if every run is a `PASS`.
+
+The output and the console of each run are saved in `.dfvm/results/<date>/`. After a
+panic, a hang or a timeout the console also has what the kernel debugger says to `trace`,
+`show registers`, `ps`, `show lockedvnodes` and `show tokens`.
+
+`--kernel` takes an installed kernel (`/boot/kernel`) or the object directory of a kernel
+build. To use such a kernel in the VM of `dfvm up`, and to get at its console:
+
+```sh
+dfvm kernel /boot/kernel   # install it next to the stock one, and boot it
+dfvm kernel --stock        # go back
+dfvm console               # the serial console, until Ctrl-C
+dfvm console trace         # type a line, print the answer
+dfvm console --break       # enter the kernel debugger, even if the VM hangs
+dfvm console --log         # everything since the VM was started
+```
+
 ## Install
 
 What the host needs:
