@@ -1,8 +1,44 @@
 #!/usr/bin/env bash
 # Stub QEMU. With -daemonize it leaves a process behind whose command line looks
-# like the real one (dfvm identifies its VMs by it); otherwise it prints
-# $STUB_CONSOLE and "powers off", or with STUB_HANG never does.
-[ -n "${STUB_VM_CHILD:-}" ] && { trap 'kill "$s"; exit 0' TERM; sleep 600 & s=$!; echo $$ > "$STUB_VM_CHILD"; wait; exit 0; }
+# like the real one (dfvm identifies its VMs by it), with a guest on its console;
+# otherwise it prints $STUB_CONSOLE and "powers off", or with STUB_HANG never does.
+
+# The guest: a boot loader's menu, $STUB_BOOT, and after an NMI or a panic a kernel
+# debugger that echoes its commands and answers two of them.
+guest() {
+    local con mon k line="" more=0
+    for k in "$@"; do
+        case "$k" in
+            pipe,id=console,*) con="${k#*path=}"; con="${con%%,*}" ;;
+            pipe:*) mon="${k#pipe:}" ;;
+        esac
+    done
+    say() { printf '%b' "$1" >> "${con}.log"; }
+    prompt() { if grep -a -q '^db> ' "${con}.log"; then say 'db> '; else say 'login: '; fi; }
+    say ' 9. Escape to loader prompt\r\n'; say "${STUB_BOOT-login: }"
+    cat <>"${mon}.in" | while read -r k; do
+        [ "$k" != nmi ] || say ' stopped\r\nStopped at      cpu_idle+0xe1:\r\ndb> '
+    done &
+    # Not `read` on the pipe itself: see lib/host.sh.
+    cat <>"${con}.in" | while IFS= read -r -N 1 k; do
+        if [ "$more" -eq 1 ]; then more=0; say '\r        \rsecond screen\r\n'; prompt; continue; fi
+        [ "$k" = $'\r' ] || { line+="$k"; continue; }
+        say "${line}\r\n"
+        case "$line" in
+            trace) say 'panic() at panic+0x1\r\n' ;;
+            ps)    say 'first screen\r\n--More--'; more=1 ;;
+        esac
+        [ "$more" -eq 1 ] || prompt
+        line=""
+    done &
+}
+if [ -n "${STUB_VM_CHILD:-}" ]; then
+    trap 'trap - TERM; kill 0' TERM        # the process group of its own, see below
+    guest "$@"
+    echo $$ > "$STUB_VM_CHILD"
+    sleep 600 & wait $!
+    kill 0
+fi
 echo "qemu $*" >> "$STUB_LOG"
 prev="" pidfile="" daemonize=0
 for a in "$@"; do
@@ -30,6 +66,7 @@ case "${STUB_QEMU_FAIL:-}" in
     ?*)    echo "qemu: ${STUB_QEMU_FAIL}" >&2; exit 1 ;;
 esac
 [ -z "${fail:-}" ] || { echo "qemu: Could not set up host forwarding rule '${rule}'" >&2; exit 1; }
+rm -f "${pidfile%/*}/dead"
 # Any descriptor dfvm leaks here stays open in the child, as with the real QEMU. Like
 # that one, this returns when the child is up and has written the pidfile.
 set -m         # a process group of its own for the child

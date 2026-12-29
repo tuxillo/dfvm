@@ -623,8 +623,11 @@ dfvm_ssh_opts() {
 # Non-interactive variant for scripted SSH (wait-for-ssh, graceful stop, provision,
 # sync, test). Adds BatchMode=yes so a key-auth failure fails fast instead of
 # blocking on a password prompt at /dev/tty (ConnectTimeout covers only connect,
-# not the auth phase).
+# not the auth phase). A guest that has not answered for two minutes, for example since
+# its kernel panicked, ends the connection. LogLevel leaves out the "Permanently added"
+# that would come with every command.
 dfvm_ssh_opts_batch() {
     dfvm_ssh_opts "$1"
-    SSH_OPTS+=(-o BatchMode=yes)
+    SSH_OPTS+=(-o BatchMode=yes -o LogLevel=ERROR
+               -o ServerAliveInterval=15 -o ServerAliveCountMax=8)
 }

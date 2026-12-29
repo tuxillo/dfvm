@@ -83,6 +83,14 @@ EOF
 
 _is_running() { _pidfile_is_vm "$VM_PID_FILE"; }
 
+# Load the runtime state of a VM that has to be running. Fails, saying so, if it isn't.
+_require_running() {
+    _load_runtime
+    [ -n "$SSH_PORT" ] && _is_running && return 0
+    echo "error: VM '${VM_LABEL}' is not running. Run: dfvm up" >&2
+    return 1
+}
+
 # Expand CFG_forward_ports into QEMU usermode hostfwd clauses, one per entry.
 # Usermode (SLIRP) is the only transport, so a guest port is reachable from the
 # host only if it is forwarded here at boot. Accepts the TOML-array form
@@ -146,6 +154,7 @@ _boot_daemonized() {
     if [ ! -f "$VM_SWAP" ]; then
         qemu-img create -f qcow2 "$VM_SWAP" "$CFG_swap_size" >/dev/null || return 1
     fi
+    _console_prepare || return 1
     # 9>&-: the daemonized QEMU must not inherit (and so keep) cmd_up's lock.
     # _pidfile_is_vm needs -display none right after -pidfile.
     qemu-system-x86_64 \
@@ -160,6 +169,7 @@ _boot_daemonized() {
         -device scsi-hd,drive=swapscsi,bus=scsi0.0,lun=1 \
         -net nic,model=virtio \
         -net user,hostfwd=tcp:127.0.0.1:"${port}"-:22"${fwd}" \
+        "${VM_CONSOLE_ARGS[@]}" \
         -daemonize \
         -pidfile "${VM_PID_FILE}" \
         -display none 9>&- 2>"$log" || rc=1
@@ -246,9 +256,9 @@ _boot_keyinstall() {
 }
 
 # Wait for SSH on port $1, for at most DFVM_BOOT_TIMEOUT seconds. Returns 1, saying
-# why on stderr, if the guest does not answer in time or its QEMU is gone.
+# why on stderr, if the guest does not answer in time, panics, or its QEMU is gone.
 _wait_for_ssh() {
-    local port="$1" start=$SECONDS waited next_note=10
+    local port="$1" start=$SECONDS waited next_note=10 panic
     dfvm_ssh_opts_batch "$port"
     while :; do
         # The shorter ConnectTimeout must come first: ssh uses the first value it
@@ -259,6 +269,11 @@ _wait_for_ssh() {
         fi
         if ! _is_running; then
             echo "error: VM '${VM_LABEL}' stopped while booting" >&2
+            return 1
+        fi
+        if panic="$(_console_panic)"; then
+            echo "error: VM '${VM_LABEL}' panicked while booting: ${panic}" >&2
+            echo "       'dfvm console' opens its console, 'dfvm console trace' asks for a trace." >&2
             return 1
         fi
         waited=$((SECONDS - start))
@@ -312,9 +327,8 @@ _poweroff_guest() {
         fi
         if [ "$waited" -ge "$next_ask" ]; then
             # sync flushes the filesystem early, in case we end up killing QEMU.
-            # The ServerAlive options end a session that dies with the guest.
-            reply="$(ssh "${SSH_OPTS[@]}" \
-                -o ServerAliveInterval=5 -o ServerAliveCountMax=2 \
+            # The ServerAlive options, first as above, end a session that dies with the guest.
+            reply="$(ssh -o ServerAliveInterval=5 -o ServerAliveCountMax=2 "${SSH_OPTS[@]}" \
                 root@localhost 'echo dfvm-stopping; sync; poweroff' 2>/dev/null </dev/null)" || true
             if [[ "$reply" == *dfvm-stopping* ]]; then
                 answered=1
@@ -425,7 +439,8 @@ _reject_late_selectors() {
 # misspelled flag would be dropped and e.g. `destroy` would go ahead regardless.
 _check_args() {
     local fn="$1" a n=0; shift
-    [ "$fn" = "cmd_ssh" ] && return 0     # everything is the remote command
+    # Everything is the remote command, or typed on the console.
+    case "$fn" in cmd_ssh|cmd_console) return 0 ;; esac
     for a in "$@"; do
         case "${fn}:${a}" in
             cmd_down:-f|cmd_down:--force) continue ;;
@@ -451,8 +466,8 @@ _resolve_targets() {
     TARGETS=()
 
     if [ "$ALL_VMS" = "1" ]; then
-        if [ "$fn" = "cmd_ssh" ]; then
-            echo "error: --all is not valid for ssh (it opens an interactive session)" >&2
+        if [ "$fn" = "cmd_ssh" ] || [ "$fn" = "cmd_console" ]; then
+            echo "error: --all is not valid for ${fn#cmd_} (it opens an interactive session)" >&2
             return 1
         fi
         TARGETS=("${all[@]}")
@@ -491,11 +506,12 @@ run_project_cmd() {
     local fn="$1"; shift
     load_project_config || return 1
     _parse_selector "$@" || return 1
-    # `ssh` forwards its trailing args to the guest, so -n/--all there are the
-    # remote command's, not ours; every other command rejects a misplaced selector.
-    if [ "$fn" != "cmd_ssh" ]; then
-        _reject_late_selectors "${SEL_REST[@]}" || return 1
-    fi
+    # `ssh` and `console` pass their trailing args on to the guest, so -n/--all there are
+    # the remote command's, not ours; every other command rejects a misplaced selector.
+    case "$fn" in
+        cmd_ssh|cmd_console) : ;;
+        *) _reject_late_selectors "${SEL_REST[@]}" || return 1 ;;
+    esac
     _check_args "$fn" "${SEL_REST[@]}" || return 1
     _resolve_targets "$fn" || return 1
 
@@ -737,21 +753,13 @@ _up_locked() {
 }
 
 cmd_ssh() {
-    _load_runtime
-    if [ -z "${SSH_PORT:-}" ] || ! _is_running; then
-        echo "error: VM '${VM_LABEL}' is not running. Run: dfvm up" >&2
-        return 1
-    fi
+    _require_running || return 1
     dfvm_ssh_opts "$SSH_PORT"
     exec ssh "${SSH_OPTS[@]}" root@localhost "$@"
 }
 
 cmd_sync() {
-    _load_runtime
-    if [ -z "${SSH_PORT:-}" ] || ! _is_running; then
-        echo "error: VM '${VM_LABEL}' is not running. Run: dfvm up" >&2
-        return 1
-    fi
+    _require_running || return 1
     if [ -z "${CFG_sync_path:-}" ]; then
         echo "error: sync_path not set in .dfvm.toml" >&2
         return 1

@@ -107,6 +107,40 @@ run status;           check "another process with the PID in the file is not the
 mv "$VM/vm.pid.real" "$VM/vm.pid"
 run destroy --yes
 
+# --- console ---------------------------------------------------------------
+new console
+run up
+run console trace;    check "console types a command and prints the answer" says $'trace\npanic() at panic+0x1'
+run console ps;       check "...all screens of it" says "second screen"
+run console --break;  check "console --break enters the debugger" says "Stopped at"
+run console --break;  check "...once" says "already"
+run console --log;    check "console --log has everything since the start" says "Escape to loader prompt"
+( exec 5<>"$VM/console.in"; sleep 5 ) & BG+=($!)
+run console trace;    check "a console in use elsewhere still takes a command" says "panic() at"
+for c in "console --brake" "console --log x" "console --break x" "console --all"; do
+    # shellcheck disable=SC2086
+    run $c;           check "'$c' is an error" fails
+done
+run console;          check "the console needs a terminal" says "needs a terminal"
+if command -v script >/dev/null; then
+    OUT="$(cd "$P" && tty_run 'trace\r\003' "trap : INT; stty -a; '${ROOT}/bin/dfvm' console; echo left; stty -a")"
+    check "console on a terminal passes on what is typed" says "panic() at panic+0x1"
+    check "...until Ctrl-C" says "left"
+    check "...which restores the terminal" eq "$(grep -c -E '(^|[ :])-(icanon|echo)( |$)' <<<"$OUT")" 0
+    run status;       check "...and leaves the VM running" says "RUNNING"
+fi
+run down
+run console trace;    check "console needs a running VM" says "is not running"
+run console --log;    check "...but not for the log" ok
+
+new bootpanic
+STUB_SSH_DOWN=1 STUB_BOOT='panic: no root\r\ndb> ' run up
+check "a panic during boot ends the wait" fails
+check "...with the message" says "panicked while booting: panic: no root"
+new savecore
+STUB_BOOT='Dec 29 18:00:00 dragonfly savecore: reboot after panic: old\r\nlogin: ' DFVM_BOOT_TIMEOUT=2 STUB_SSH_DOWN=1 run up
+check "an earlier panic is not taken for a new one" says "did not answer over SSH"
+
 new nonascii $'d\xc3\xa4ta'
 LC_ALL=C run up; LC_ALL=C run status; check "a VM is recognized in a directory that isn't ASCII" says "RUNNING"
 
