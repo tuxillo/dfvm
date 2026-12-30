@@ -47,10 +47,10 @@ _prepare_kernel() {
     RUN_BASE="$layer"
 }
 
-# Does the guest answer?
+# Does the guest answer? A guest that hangs can still accept the connection, and ssh's own
+# limits don't cover the login.
 _guest_answers() {
-    ssh -o ConnectTimeout=5 -o ServerAliveInterval=5 -o ServerAliveCountMax=1 "${SSH_OPTS[@]}" \
-        root@localhost true >/dev/null 2>&1 </dev/null
+    timeout 20 ssh "${SSH_OPTS[@]}" root@localhost true >/dev/null 2>&1 </dev/null
 }
 
 # Print what became of the VM, if it isn't what it was. Fails if it is.
