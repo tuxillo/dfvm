@@ -124,6 +124,10 @@ _pidfile_is_vm() {
     args="$({ tr '\0' ' ' < "/proc/${pid}/cmdline"; } 2>/dev/null)" || args=""
     if [[ "$args" != *" -pidfile "* ]]; then
         args="$(LC_ALL=en_US.UTF-8 ps -ww -o args= -p "$pid" 2>/dev/null)" || return 1
+        # Just "(name)" if the arguments are paged out. QEMU keeps its pidfile open.
+        if [[ "$args" == "("*")" ]]; then
+            [[ "$(fstat -p "$pid" 2>/dev/null)" == *" $pidfile "* ]]; return
+        fi
         [[ "$args" == *" -pidfile "* ]] || return 1
     fi
     # The path may have spaces in it: it ends at the next option that

@@ -327,6 +327,14 @@ for c in "down --force" restore "destroy --yes"; do
     check "'$c' leaves the unrelated process alone" alive "$victim"
 done
 
+# a VM whose arguments ps cannot read
+new hiddenargs
+run up; mkdir "$T/bin"
+printf '#!/bin/sh\necho "(qemu-system-x86_)"\n' > "$T/bin/ps"
+printf '#!/bin/sh\necho "me qemu $2 5 %s 1 -rw------- w"\n' "$VM/vm.pid" > "$T/bin/fstat"
+chmod 755 "$T/bin/ps" "$T/bin/fstat"
+PATH="$T/bin:$PATH" run status; check "a VM with unreadable arguments is RUNNING" says "RUNNING"
+
 # 5: provisioning is retried
 new hookfail
 STUB_HOOK_RC=1 run up;  check "up fails when the hook fails" fails
